@@ -1,0 +1,477 @@
+package com.example.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AppNotification
+import com.example.data.CallRecord
+import com.example.data.Conversation
+import com.example.data.FavoriteSticker
+import com.example.data.FriendRequest
+import com.example.data.LumiRepository
+import com.example.data.Message
+import com.example.data.PreferencesStore
+import com.example.data.PublicProfile
+import com.example.data.StickerItem
+import com.example.data.TranslationRepository
+import com.example.data.UiState
+import com.example.data.UserBlock
+import com.example.data.UserSettings
+import com.example.localization.findLanguage
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+sealed interface TranslationUiState {
+    data object Loading : TranslationUiState
+    data class Done(val translatedText: String, val targetLanguage: String, val showingTranslated: Boolean = true) : TranslationUiState
+    data class Error(val message: String) : TranslationUiState
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModel(
+    val currentUserId: String,
+    private val userEmail: String,
+    private val userDisplayName: String,
+    private val userPhotoUrl: String?,
+    private val repository: LumiRepository,
+    private val translationRepository: TranslationRepository,
+    private val preferencesStore: PreferencesStore
+) : ViewModel() {
+
+    private fun <T> Flow<T>.toSafeUiState(fallbackError: String): StateFlow<UiState<T>> =
+        this.map<T, UiState<T>> { UiState.Success(it) }
+            .catch { error ->
+                val fsError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (fsError == null && error is CancellationException) throw error
+                val root = fsError ?: error
+                emit(UiState.Error(root.message ?: fallbackError))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = UiState.Loading
+            )
+
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val events: SharedFlow<String> = _events.asSharedFlow()
+
+    val myProfile: StateFlow<UiState<PublicProfile?>> =
+        repository.observeMyProfile().toSafeUiState("Failed to load profile.")
+
+    val publicProfiles: StateFlow<UiState<List<PublicProfile>>> =
+        repository.observePublicProfiles().toSafeUiState("Failed to load directory.")
+
+    val settings: StateFlow<UiState<UserSettings?>> =
+        repository.observeSettings().toSafeUiState("Failed to load settings.")
+
+    val chatThemes: StateFlow<Map<String, String>> =
+        repository.observeChatThemes()
+            .catch { error ->
+                val fsError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (fsError == null && error is CancellationException) throw error
+                emit(emptyMap())
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+
+    val conversations: StateFlow<UiState<List<Conversation>>> =
+        repository.observeConversations().toSafeUiState("Failed to load conversations.")
+
+    val friendRequests: StateFlow<UiState<List<FriendRequest>>> =
+        repository.observeFriendRequests().toSafeUiState("Failed to load friend requests.")
+
+    val blocks: StateFlow<List<UserBlock>> =
+        repository.observeBlocks()
+            .catch { error ->
+                val fsError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (fsError == null && error is CancellationException) throw error
+                emit(emptyList())
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val calls: StateFlow<UiState<List<CallRecord>>> =
+        repository.observeCalls().toSafeUiState("Failed to load call history.")
+
+    val notifications: StateFlow<List<AppNotification>> =
+        repository.observeNotifications()
+            .catch { error ->
+                val fsError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (fsError == null && error is CancellationException) throw error
+                emit(emptyList())
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val favoriteStickers: StateFlow<List<FavoriteSticker>> =
+        repository.observeFavoriteStickers()
+            .catch { error ->
+                val fsError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (fsError == null && error is CancellationException) throw error
+                emit(emptyList())
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _activeConversationId = MutableStateFlow<String?>(null)
+    val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
+
+    val activeMessages: StateFlow<UiState<List<Message>>> =
+        _activeConversationId.flatMapLatest { id ->
+            if (id.isNullOrBlank()) flowOf(emptyList())
+            else repository.observeMessages(id)
+        }.toSafeUiState("Failed to load messages.")
+
+    private val _translations = MutableStateFlow<Map<String, TranslationUiState>>(emptyMap())
+    val translations: StateFlow<Map<String, TranslationUiState>> = _translations.asStateFlow()
+
+    private val _isSaving = MutableStateFlow(false)
+    val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.ensureAccountInitialized(userEmail, userDisplayName, userPhotoUrl)
+        }
+    }
+
+    fun selectConversation(conversationId: String?) {
+        _activeConversationId.value = conversationId
+    }
+
+    fun emitMessage(msg: String) {
+        _events.tryEmit(msg)
+    }
+
+    fun saveProfile(
+        fullName: String,
+        username: String,
+        bio: String,
+        country: String,
+        preferredLanguage: String,
+        interests: List<String>,
+        avatarColor: String,
+        showOnlineStatus: Boolean = true,
+        showPhoto: Boolean = true,
+        visibility: String = "public",
+        onSaved: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            val res = repository.saveProfile(
+                fullName = fullName,
+                username = username,
+                bio = bio,
+                country = country,
+                preferredLanguage = preferredLanguage,
+                interests = interests,
+                avatarColor = avatarColor,
+                photoUrl = userPhotoUrl,
+                showOnlineStatus = showOnlineStatus,
+                showPhoto = showPhoto,
+                visibility = visibility
+            )
+            _isSaving.value = false
+            res.onSuccess {
+                _events.tryEmit("Profile saved")
+                onSaved()
+            }.onFailure { err ->
+                _events.tryEmit(err.message ?: "Failed to save profile")
+            }
+        }
+    }
+
+    fun updateSettings(updated: UserSettings) {
+        viewModelScope.launch {
+            preferencesStore.saveAppearance(
+                globalThemeId = updated.globalThemeId,
+                darkMode = updated.darkMode,
+                appLanguage = updated.appLanguage,
+                translationLanguage = updated.translationLanguage
+            )
+            repository.updateSettings(updated).onFailure { err ->
+                _events.tryEmit(err.message ?: "Could not sync settings")
+            }
+        }
+    }
+
+    fun setChatTheme(conversationId: String, themeId: String) {
+        viewModelScope.launch {
+            repository.saveChatTheme(conversationId, themeId).onSuccess {
+                _events.tryEmit("Chat theme updated")
+            }.onFailure { err ->
+                _events.tryEmit(err.message ?: "Could not update theme")
+            }
+        }
+    }
+
+    fun openDirectChat(peer: PublicProfile, onReady: (String) -> Unit) {
+        viewModelScope.launch {
+            repository.createDirectConversation(peer).onSuccess { id ->
+                _activeConversationId.value = id
+                onReady(id)
+            }.onFailure { err ->
+                _events.tryEmit(err.message ?: "Could not open chat")
+            }
+        }
+    }
+
+    fun createGroup(
+        title: String,
+        description: String,
+        memberUids: List<String>,
+        avatarColor: String,
+        themeId: String,
+        onReady: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            repository.createGroupConversation(title, description, memberUids, avatarColor, themeId)
+                .onSuccess { id ->
+                    _activeConversationId.value = id
+                    _events.tryEmit("Group created")
+                    onReady(id)
+                }.onFailure { err ->
+                    _events.tryEmit(err.message ?: "Could not create group")
+                }
+        }
+    }
+
+    fun toggleConversationFlag(conversation: Conversation, field: String) {
+        viewModelScope.launch {
+            repository.toggleConversationListFlag(conversation, field)
+                .onFailure { _events.tryEmit(it.message ?: "Update failed") }
+        }
+    }
+
+    fun updateGroup(conversationId: String, title: String, description: String, memberUids: List<String>, adminUids: List<String>) {
+        viewModelScope.launch {
+            repository.updateGroupInfo(conversationId, title, description, memberUids, adminUids)
+                .onSuccess { _events.tryEmit("Group updated") }
+                .onFailure { _events.tryEmit(it.message ?: "Could not update group") }
+        }
+    }
+
+    fun leaveGroup(conversation: Conversation, onLeft: () -> Unit) {
+        viewModelScope.launch {
+            repository.leaveGroup(conversation)
+                .onSuccess {
+                    _activeConversationId.value = null
+                    _events.tryEmit("Left group")
+                    onLeft()
+                }.onFailure { _events.tryEmit(it.message ?: "Failed to leave group") }
+        }
+    }
+
+    fun sendTextMessage(conversation: Conversation, text: String, replyTo: Message? = null) {
+        if (text.isBlank()) return
+        val senderName = (myProfile.value as? UiState.Success)?.data?.fullName
+            ?.ifBlank { userDisplayName.ifBlank { "Member" } } ?: userDisplayName.ifBlank { "Member" }
+        viewModelScope.launch {
+            repository.sendMessage(
+                conversation = conversation,
+                senderName = senderName,
+                text = text,
+                messageType = "text",
+                replyTo = replyTo
+            ).onFailure { _events.tryEmit(it.message ?: "Failed to send message") }
+        }
+    }
+
+    fun sendSticker(conversation: Conversation, sticker: StickerItem) {
+        val senderName = (myProfile.value as? UiState.Success)?.data?.fullName
+            ?.ifBlank { userDisplayName.ifBlank { "Member" } } ?: userDisplayName.ifBlank { "Member" }
+        viewModelScope.launch {
+            repository.sendMessage(
+                conversation = conversation,
+                senderName = senderName,
+                text = sticker.label,
+                messageType = "sticker",
+                sticker = sticker
+            ).onFailure { _events.tryEmit(it.message ?: "Failed to send sticker") }
+        }
+    }
+
+    fun sendAttachment(conversation: Conversation, fileName: String, mimeType: String, sizeBytes: Long) {
+        val senderName = (myProfile.value as? UiState.Success)?.data?.fullName
+            ?.ifBlank { userDisplayName.ifBlank { "Member" } } ?: userDisplayName.ifBlank { "Member" }
+        viewModelScope.launch {
+            repository.sendMessage(
+                conversation = conversation,
+                senderName = senderName,
+                text = "Shared file: $fileName",
+                messageType = "attachment",
+                attachmentName = fileName,
+                attachmentMime = mimeType,
+                attachmentSizeBytes = sizeBytes
+            ).onSuccess {
+                _events.tryEmit("File metadata shared in chat")
+            }.onFailure { _events.tryEmit(it.message ?: "Failed to share file") }
+        }
+    }
+
+    fun toggleReaction(conversationId: String, message: Message, emoji: String) {
+        viewModelScope.launch {
+            repository.toggleReaction(conversationId, message, emoji)
+                .onFailure { _events.tryEmit(it.message ?: "Failed to react") }
+        }
+    }
+
+    fun togglePinMessage(conversationId: String, message: Message) {
+        viewModelScope.launch {
+            repository.togglePinMessage(conversationId, message)
+                .onFailure { _events.tryEmit(it.message ?: "Failed to pin message") }
+        }
+    }
+
+    fun toggleStarMessage(conversationId: String, message: Message) {
+        viewModelScope.launch {
+            repository.toggleStarMessage(conversationId, message)
+                .onFailure { _events.tryEmit(it.message ?: "Failed to star message") }
+        }
+    }
+
+    fun editMessage(conversationId: String, messageId: String, newText: String) {
+        if (newText.isBlank()) return
+        viewModelScope.launch {
+            repository.editMessage(conversationId, messageId, newText)
+                .onSuccess { _events.tryEmit("Message edited") }
+                .onFailure { _events.tryEmit(it.message ?: "Failed to edit message") }
+        }
+    }
+
+    fun deleteMessage(conversationId: String, messageId: String) {
+        viewModelScope.launch {
+            repository.softDeleteMessage(conversationId, messageId)
+                .onSuccess { _events.tryEmit("Message deleted") }
+                .onFailure { _events.tryEmit(it.message ?: "Failed to delete message") }
+        }
+    }
+
+    fun translateOrToggleMessage(message: Message, targetLangCode: String) {
+        val current = _translations.value[message.id]
+        if (current is TranslationUiState.Done) {
+            _translations.update {
+                it + (message.id to current.copy(showingTranslated = !current.showingTranslated))
+            }
+            return
+        }
+        val targetLang = findLanguage(targetLangCode)
+        viewModelScope.launch {
+            _translations.update { it + (message.id to TranslationUiState.Loading) }
+            val result = translationRepository.translateMessage(message.text, targetLang.name)
+            result.onSuccess { translated ->
+                _translations.update {
+                    it + (message.id to TranslationUiState.Done(translated, targetLang.name, true))
+                }
+            }.onFailure { err ->
+                _translations.update {
+                    it + (message.id to TranslationUiState.Error(err.message ?: "Translation failed"))
+                }
+                _events.tryEmit(err.message ?: "Translation failed")
+            }
+        }
+    }
+
+    fun sendFriendRequest(peer: PublicProfile) {
+        val me = (myProfile.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            repository.sendFriendRequest(me, peer)
+                .onSuccess { _events.tryEmit("Friend request sent to ${peer.fullName}") }
+                .onFailure { _events.tryEmit(it.message ?: "Could not send request") }
+        }
+    }
+
+    fun respondToRequest(requestId: String, accept: Boolean) {
+        viewModelScope.launch {
+            repository.respondToFriendRequest(requestId, accept)
+                .onSuccess { _events.tryEmit(if (accept) "Friend request accepted" else "Request declined") }
+                .onFailure { _events.tryEmit(it.message ?: "Could not update request") }
+        }
+    }
+
+    fun removeFriend(requestId: String) {
+        viewModelScope.launch {
+            repository.removeFriendRequest(requestId)
+                .onSuccess { _events.tryEmit("Friend removed") }
+                .onFailure { _events.tryEmit(it.message ?: "Could not remove friend") }
+        }
+    }
+
+    fun blockUser(peer: PublicProfile) {
+        viewModelScope.launch {
+            repository.blockUser(peer)
+                .onSuccess { _events.tryEmit("${peer.fullName} blocked") }
+                .onFailure { _events.tryEmit(it.message ?: "Could not block user") }
+        }
+    }
+
+    fun unblockUser(blockedUid: String) {
+        viewModelScope.launch {
+            repository.unblockUser(blockedUid)
+                .onSuccess { _events.tryEmit("User unblocked") }
+                .onFailure { _events.tryEmit(it.message ?: "Could not unblock user") }
+        }
+    }
+
+    fun reportUser(reportedUid: String, reason: String, details: String) {
+        viewModelScope.launch {
+            repository.submitReport(reportedUid, reason, details)
+                .onSuccess { _events.tryEmit("Report submitted") }
+                .onFailure { _events.tryEmit(it.message ?: "Could not submit report") }
+        }
+    }
+
+    fun logCallAttempt(peerUid: String, peerName: String, peerColor: String, callType: String) {
+        viewModelScope.launch {
+            repository.logCall(peerUid, peerName, peerColor, callType, "setup_required")
+        }
+    }
+
+    fun markNotificationRead(id: String) {
+        viewModelScope.launch {
+            repository.markNotificationRead(id)
+        }
+    }
+
+    fun toggleFavoriteSticker(sticker: StickerItem) {
+        val isFav = favoriteStickers.value.any { it.stickerId == sticker.id }
+        viewModelScope.launch {
+            repository.toggleFavoriteSticker(sticker, isFav)
+        }
+    }
+
+    fun deleteAccountData(onDone: () -> Unit) {
+        viewModelScope.launch {
+            repository.deleteAccountData()
+                .onSuccess {
+                    _events.tryEmit("Account profile data removed")
+                    onDone()
+                }
+                .onFailure { _events.tryEmit(it.message ?: "Could not delete data") }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+    }
+}

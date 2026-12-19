@@ -1,0 +1,261 @@
+{
+  "entities": {
+    "PrivateUser": {
+      "title": "PrivateUser",
+      "description": "Private user account metadata including email (never exposed publicly).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "email": { "type": "string", "description": "Private email address from Google Sign-In." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "email", "createdAt", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Publicly discoverable profile for global friend discovery without PII.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "username": { "type": "string" },
+        "bio": { "type": "string" },
+        "country": { "type": "string" },
+        "preferredLanguage": { "type": "string" },
+        "interests": { "type": "array" },
+        "avatarColor": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "online": { "type": "boolean" },
+        "showOnlineStatus": { "type": "boolean" },
+        "showPhoto": { "type": "boolean" },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "lastSeen": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fullName", "username", "bio", "country", "preferredLanguage", "interests", "avatarColor", "online", "showOnlineStatus", "showPhoto", "visibility", "lastSeen", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Private theme, language, notification, and privacy preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "globalThemeId": { "type": "string" },
+        "darkMode": { "type": "boolean" },
+        "appLanguage": { "type": "string" },
+        "translationLanguage": { "type": "string" },
+        "notificationsEnabled": { "type": "boolean" },
+        "vibrationEnabled": { "type": "boolean" },
+        "soundEnabled": { "type": "boolean" },
+        "showReadReceipts": { "type": "boolean" },
+        "showLastSeen": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "globalThemeId", "darkMode", "appLanguage", "translationLanguage", "notificationsEnabled", "vibrationEnabled", "soundEnabled", "showReadReceipts", "showLastSeen", "createdAt", "updatedAt"]
+    },
+    "ChatThemePreference": {
+      "title": "ChatThemePreference",
+      "description": "Per-conversation theme synced across the user's devices.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "themeId": { "type": "string" },
+        "wallpaperStyle": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "themeId", "wallpaperStyle", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Direct or group conversation metadata.",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string" },
+        "conversationType": { "type": "string", "enum": ["direct", "group"] },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "avatarColor": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "adminUids": { "type": "array" },
+        "lastMessageText": { "type": "string" },
+        "lastMessageSenderId": { "type": "string" },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "themeId": { "type": "string" },
+        "pinnedBy": { "type": "array" },
+        "mutedBy": { "type": "array" },
+        "archivedBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creatorId", "conversationType", "title", "description", "avatarColor", "memberUids", "adminUids", "lastMessageText", "lastMessageSenderId", "lastMessageAt", "themeId", "pinnedBy", "mutedBy", "archivedBy", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Individual message inside a conversation with denormalized memberUids.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "messageType": { "type": "string", "enum": ["text", "sticker", "attachment", "voice", "system"] },
+        "stickerId": { "type": "string" },
+        "stickerEmoji": { "type": "string" },
+        "stickerLabel": { "type": "string" },
+        "attachmentName": { "type": "string" },
+        "attachmentMime": { "type": "string" },
+        "attachmentSizeBytes": { "type": "integer" },
+        "replyToId": { "type": "string" },
+        "replyToText": { "type": "string" },
+        "replyToSenderName": { "type": "string" },
+        "reactionEntries": { "type": "array" },
+        "pinned": { "type": "boolean" },
+        "starredBy": { "type": "array" },
+        "edited": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "senderName", "text", "messageType", "reactionEntries", "pinned", "starredBy", "edited", "deleted", "memberUids", "createdAt", "updatedAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Pending or resolved friend request between two users.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string" },
+        "fromName": { "type": "string" },
+        "fromUsername": { "type": "string" },
+        "fromAvatarColor": { "type": "string" },
+        "toUid": { "type": "string" },
+        "toName": { "type": "string" },
+        "toUsername": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected"] },
+        "participantUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "fromName", "fromUsername", "fromAvatarColor", "toUid", "toName", "toUsername", "status", "participantUids", "createdAt", "updatedAt"]
+    },
+    "UserBlock": {
+      "title": "UserBlock",
+      "description": "Blocked user record owned by the blocking user.",
+      "type": "object",
+      "properties": {
+        "blockedUid": { "type": "string" },
+        "blockedName": { "type": "string" },
+        "blockedUsername": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockedUid", "blockedName", "blockedUsername", "createdAt"]
+    },
+    "CallRecord": {
+      "title": "CallRecord",
+      "description": "Call log entry owned by the user.",
+      "type": "object",
+      "properties": {
+        "peerUid": { "type": "string" },
+        "peerName": { "type": "string" },
+        "peerAvatarColor": { "type": "string" },
+        "callType": { "type": "string", "enum": ["audio", "video"] },
+        "direction": { "type": "string", "enum": ["outgoing", "incoming", "missed"] },
+        "durationSeconds": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ended", "missed", "declined", "setup_required"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["peerUid", "peerName", "peerAvatarColor", "callType", "direction", "durationSeconds", "status", "createdAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "In-app notification entry.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "notificationType": { "type": "string", "enum": ["message", "friend_request", "accepted", "group", "call", "system"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "notificationType", "read", "createdAt"]
+    },
+    "FavoriteSticker": {
+      "title": "FavoriteSticker",
+      "description": "User favorite sticker entry.",
+      "type": "object",
+      "properties": {
+        "stickerId": { "type": "string" },
+        "emoji": { "type": "string" },
+        "label": { "type": "string" },
+        "category": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["stickerId", "emoji", "label", "category", "createdAt"]
+    },
+    "UserReport": {
+      "title": "UserReport",
+      "description": "Safety report filed by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string" },
+        "reportedUid": { "type": "string" },
+        "reason": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterUid", "reportedUid", "reason", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/PrivateUser" },
+      "description": "Private user account metadata."
+    },
+    "/public_profiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Publicly discoverable profiles without PII."
+    },
+    "/user_settings/{userId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "User global theme, language, and privacy preferences."
+    },
+    "/user_settings/{userId}/chat_themes/{conversationId}": {
+      "schema": { "$ref": "#/entities/ChatThemePreference" },
+      "description": "Per-conversation theme preferences."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Shared direct and group conversations."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Messages inside a conversation."
+    },
+    "/friend_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Friend requests between users."
+    },
+    "/users/{userId}/blocks/{blockedUid}": {
+      "schema": { "$ref": "#/entities/UserBlock" },
+      "description": "Blocked user records."
+    },
+    "/users/{userId}/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallRecord" },
+      "description": "User call log entries."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "In-app notifications."
+    },
+    "/users/{userId}/favorite_stickers/{stickerId}": {
+      "schema": { "$ref": "#/entities/FavoriteSticker" },
+      "description": "Favorite stickers per user."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/UserReport" },
+      "description": "Safety reports submitted by users."
+    }
+  }
+}

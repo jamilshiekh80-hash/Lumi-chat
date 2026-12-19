@@ -1,0 +1,6 @@
+{
+  "name": "LumiChat",
+  "description": "Global social messaging app with real-time chats, friend discovery, custom conversation themes, stickers, and AI message translation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
