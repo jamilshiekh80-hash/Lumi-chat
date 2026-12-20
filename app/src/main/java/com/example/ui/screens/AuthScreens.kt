@@ -1,7 +1,14 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -61,9 +68,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -78,7 +87,9 @@ import com.example.data.attemptAutoSignIn
 import com.example.data.onGoogleSignInClicked
 import com.example.localization.LocalizedCopy
 import com.example.localization.SupportedLanguages
+import com.example.ui.components.AnimatedEntranceItem
 import com.example.ui.components.AvatarCircle
+import com.example.ui.components.bouncePressScale
 import com.example.ui.theme.AvatarPalette
 import com.example.ui.theme.parseHexColor
 
@@ -130,27 +141,48 @@ fun WelcomeAuthScreen(
         ) {
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Brand badge
+            // 3D floating brand badge
+            val density = LocalDensity.current.density
+            val logoAnim = rememberInfiniteTransition(label = "welcome3d")
+            val tiltY by logoAnim.animateFloat(
+                initialValue = -9f,
+                targetValue = 9f,
+                animationSpec = infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "tiltY"
+            )
+            val tiltX by logoAnim.animateFloat(
+                initialValue = -5f,
+                targetValue = 5f,
+                animationSpec = infiniteRepeatable(tween(3100, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "tiltX"
+            )
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFF2563EB).copy(alpha = 0.2f),
-                    border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f))
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .graphicsLayer {
+                            cameraDistance = 14f * density
+                            rotationY = tiltY
+                            rotationX = tiltX
+                        }
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f), RoundedCornerShape(16.dp))
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChatBubble,
-                        contentDescription = null,
-                        tint = Color(0xFF38BDF8),
-                        modifier = Modifier.padding(10.dp).size(22.dp)
+                    Image(
+                        painter = painterResource(R.drawable.img_3d_intro_logo),
+                        contentDescription = "LumiChat 3D logo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(14.dp))
                 Text(
                     text = "LumiChat",
-                    style = MaterialTheme.typography.headlineLarge,
+                    style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.ExtraBold),
                     color = Color.White
                 )
             }
@@ -159,12 +191,16 @@ fun WelcomeAuthScreen(
 
             AnimatedVisibility(
                 visible = visible,
-                enter = fadeIn() + slideInVertically { it / 8 }
+                enter = fadeIn(tween(420)) + scaleIn(initialScale = 0.92f) + slideInVertically { it / 8 }
             ) {
                 Surface(
                     shape = RoundedCornerShape(28.dp),
                     color = Color.White.copy(alpha = 0.05f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier.graphicsLayer {
+                        cameraDistance = 18f * density
+                        rotationX = tiltX * 0.4f
+                    }
                 ) {
                     Image(
                         painter = painterResource(R.drawable.img_welcome_hero),
@@ -196,14 +232,14 @@ fun WelcomeAuthScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // Feature highlight pills
+            // Animated feature highlight pills
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                WelcomeFeaturePill(Icons.Rounded.Palette, "15 Themes", Modifier.weight(1f))
-                WelcomeFeaturePill(Icons.Rounded.Translate, "AI Translate", Modifier.weight(1f))
-                WelcomeFeaturePill(Icons.Rounded.Public, "16 Languages", Modifier.weight(1f))
+                Box(Modifier.weight(1f)) { AnimatedEntranceItem(0) { WelcomeFeaturePill(Icons.Rounded.Palette, "15 Themes", Modifier.fillMaxWidth()) } }
+                Box(Modifier.weight(1f)) { AnimatedEntranceItem(1) { WelcomeFeaturePill(Icons.Rounded.Translate, "AI Translate", Modifier.fillMaxWidth()) } }
+                Box(Modifier.weight(1f)) { AnimatedEntranceItem(2) { WelcomeFeaturePill(Icons.Rounded.Public, "16 Languages", Modifier.fillMaxWidth()) } }
             }
 
             Spacer(modifier = Modifier.height(28.dp))
@@ -254,6 +290,7 @@ fun WelcomeAuthScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp)
+                    .bouncePressScale()
                     .testTag("google_sign_in_button")
             ) {
                 if (isLoading) {
@@ -301,14 +338,14 @@ fun WelcomeAuthScreen(
     if (showSetupInfo) {
         AlertDialog(
             onDismissRequest = { showSetupInfo = false },
-            title = { Text("Authentication & External Services") },
+            title = { Text("Email Verification & Services") },
             text = {
                 Text(
-                    "LumiChat uses Google Sign-In (Credential Manager), real-time Firestore messaging, " +
-                        "and Gemini AI translation via Firebase AI Logic.\n\n" +
-                        "Custom Email/Password + Resend OTP verification, Firebase Storage binary uploads, " +
-                        "FCM push notifications, and WebRTC media servers require additional setup in the " +
-                        "Firebase Console / external hosting.",
+                    "LumiChat uses Google Sign-In (Credential Manager), which automatically verifies " +
+                        "your real Google email address — so no 6-digit email OTP code is needed.\n\n" +
+                        "Custom Email/Password + 6-digit OTP email delivery requires connecting an external " +
+                        "mail backend (such as Resend or SendGrid). Live Firestore messaging, AI translation, " +
+                        "and live call signaling are active right now.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },

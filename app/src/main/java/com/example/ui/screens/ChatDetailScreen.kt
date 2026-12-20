@@ -80,6 +80,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -110,6 +111,8 @@ import com.example.ui.TranslationUiState
 import com.example.ui.components.AnimatedStickerBadge
 import com.example.ui.components.AvatarCircle
 import com.example.ui.components.ChatWallpaperBackground
+import com.example.ui.components.EmojiReactionBurstOverlay
+import com.example.ui.components.bouncePressScale
 import com.example.ui.components.formatFileSize
 import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.ChatThemeSpec
@@ -165,6 +168,8 @@ fun ChatDetailScreen(
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var stickerCategory by remember { mutableStateOf("Funny") }
     var stickerSearch by remember { mutableStateOf("") }
+    var burstEmoji by remember { mutableStateOf<String?>(null) }
+    var burstKey by remember { mutableIntStateOf(0) }
 
     val listState = rememberLazyListState()
     val messages = (messagesState as? UiState.Success)?.data ?: emptyList()
@@ -353,7 +358,11 @@ fun ChatDetailScreen(
                                     currentUserId = currentUserId,
                                     onLongPress = { selectedMessage = msg },
                                     onTranslateClick = { onTranslateMessage(msg) },
-                                    onReactionClick = { emoji -> onToggleReaction(msg, emoji) }
+                                    onReactionClick = { emoji ->
+                                        burstEmoji = emoji
+                                        burstKey += 1
+                                        onToggleReaction(msg, emoji)
+                                    }
                                 )
                             }
                         }
@@ -474,6 +483,7 @@ fun ChatDetailScreen(
                         },
                         modifier = Modifier
                             .size(48.dp)
+                            .bouncePressScale(0.88f)
                             .clip(CircleShape)
                             .background(
                                 Brush.linearGradient(
@@ -507,6 +517,8 @@ fun ChatDetailScreen(
                     onSearchChange = { stickerSearch = it },
                     onQuickEmoji = { emoji -> inputText += emoji },
                     onSendSticker = { sticker ->
+                        burstEmoji = sticker.emoji
+                        burstKey += 1
                         onSendSticker(sticker)
                         showStickerPanel = false
                     },
@@ -514,6 +526,13 @@ fun ChatDetailScreen(
                 )
             }
         }
+
+        // Animated floating emoji burst overlay
+        EmojiReactionBurstOverlay(
+            emoji = burstEmoji,
+            burstKey = burstKey,
+            onDone = { burstEmoji = null }
+        )
     }
 
     // Message Action Bottom Sheet
@@ -534,6 +553,8 @@ fun ChatDetailScreen(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clickable {
+                                    burstEmoji = emoji
+                                    burstKey += 1
                                     onToggleReaction(msg, emoji)
                                     selectedMessage = null
                                 }

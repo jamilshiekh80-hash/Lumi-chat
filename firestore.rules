@@ -158,8 +158,27 @@ service cloud.firestore {
              data.callType in ['audio', 'video'] &&
              data.direction in ['outgoing', 'incoming', 'missed'] &&
              data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400 &&
-             data.status in ['ended', 'missed', 'declined', 'setup_required'] &&
+             data.status in ['ended', 'missed', 'declined', 'connected', 'signaled', 'setup_required'] &&
              isValidTimestamp(data.createdAt);
+    }
+
+    function isValidCallSignal(data) {
+      return data.callerUid is string && data.callerUid.size() >= 1 && data.callerUid.size() <= 128 &&
+             data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 80 &&
+             data.callerAvatarColor is string && data.callerAvatarColor.size() <= 20 &&
+             data.calleeUid is string && data.calleeUid.size() >= 1 && data.calleeUid.size() <= 128 &&
+             data.calleeName is string && data.calleeName.size() >= 1 && data.calleeName.size() <= 80 &&
+             data.calleeAvatarColor is string && data.calleeAvatarColor.size() <= 20 &&
+             data.callType in ['audio', 'video'] &&
+             data.status in ['ringing', 'connected', 'declined', 'ended'] &&
+             data.stunServer is string && data.stunServer.size() <= 256 &&
+             data.sdpOffer is string && data.sdpOffer.size() <= 8000 &&
+             data.sdpAnswer is string && data.sdpAnswer.size() <= 8000 &&
+             data.participantUids is list && data.participantUids.size() == 2 &&
+             data.callerUid in data.participantUids &&
+             data.calleeUid in data.participantUids &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
     }
 
     function isValidNotification(data) {
@@ -379,6 +398,28 @@ service cloud.firestore {
                        incoming().keys().hasAll(['reporterUid', 'reportedUid', 'reason', 'details', 'createdAt']) &&
                        incoming().keys().hasOnly(['reporterUid', 'reportedUid', 'reason', 'details', 'createdAt']) &&
                        isValidReport(incoming());
+    }
+
+    // --- 7. Live WebRTC Call Signaling ---
+    match /call_signals/{signalId} {
+      allow get: if isSignedIn() && isValidId(signalId) && request.auth.uid in existing().participantUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+      allow create: if isSignedIn() && isValidId(signalId) &&
+                       incoming().keys().hasAll(['callerUid', 'callerName', 'callerAvatarColor', 'calleeUid', 'calleeName', 'calleeAvatarColor', 'callType', 'status', 'stunServer', 'sdpOffer', 'sdpAnswer', 'participantUids', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['callerUid', 'callerName', 'callerAvatarColor', 'calleeUid', 'calleeName', 'calleeAvatarColor', 'callType', 'status', 'stunServer', 'sdpOffer', 'sdpAnswer', 'participantUids', 'createdAt', 'updatedAt']) &&
+                       isValidCallSignal(incoming()) &&
+                       incoming().callerUid == request.auth.uid &&
+                       incoming().callerUid != incoming().calleeUid &&
+                       incoming().status == 'ringing';
+      allow update: if isSignedIn() && isValidId(signalId) &&
+                       isValidCallSignal(incoming()) &&
+                       request.auth.uid in existing().participantUids &&
+                       incoming().callerUid == existing().callerUid &&
+                       incoming().calleeUid == existing().calleeUid &&
+                       incoming().participantUids == existing().participantUids &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'sdpOffer', 'sdpAnswer', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(signalId) && request.auth.uid in existing().participantUids;
     }
   }
 }

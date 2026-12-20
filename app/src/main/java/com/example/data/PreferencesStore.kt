@@ -14,7 +14,10 @@ data class LocalAppearancePrefs(
     val globalThemeId: String = "ocean_blue",
     val darkMode: Boolean = true,
     val appLanguage: String = "en",
-    val translationLanguage: String = "en"
+    val translationLanguage: String = "en",
+    val stunServerUrl: String = "stun:stun.l.google.com:19302",
+    val turnServerUrl: String = "",
+    val webrtcEnabled: Boolean = true
 )
 
 class PreferencesStore(private val context: Context) {
@@ -23,6 +26,9 @@ class PreferencesStore(private val context: Context) {
         val DARK_MODE = booleanPreferencesKey("dark_mode")
         val APP_LANG = stringPreferencesKey("app_language")
         val TRANS_LANG = stringPreferencesKey("translation_language")
+        val STUN_URL = stringPreferencesKey("stun_server_url")
+        val TURN_URL = stringPreferencesKey("turn_server_url")
+        val WEBRTC_ENABLED = booleanPreferencesKey("webrtc_enabled")
     }
 
     val appearanceFlow: Flow<LocalAppearancePrefs> = context.lumiDataStore.data.map { prefs ->
@@ -30,7 +36,10 @@ class PreferencesStore(private val context: Context) {
             globalThemeId = prefs[Keys.THEME_ID] ?: "ocean_blue",
             darkMode = prefs[Keys.DARK_MODE] ?: true,
             appLanguage = prefs[Keys.APP_LANG] ?: "en",
-            translationLanguage = prefs[Keys.TRANS_LANG] ?: "en"
+            translationLanguage = prefs[Keys.TRANS_LANG] ?: "en",
+            stunServerUrl = prefs[Keys.STUN_URL] ?: "stun:stun.l.google.com:19302",
+            turnServerUrl = prefs[Keys.TURN_URL] ?: "",
+            webrtcEnabled = prefs[Keys.WEBRTC_ENABLED] ?: true
         )
     }
 
@@ -45,6 +54,18 @@ class PreferencesStore(private val context: Context) {
             prefs[Keys.DARK_MODE] = darkMode
             prefs[Keys.APP_LANG] = appLanguage
             prefs[Keys.TRANS_LANG] = translationLanguage
+        }
+    }
+
+    suspend fun saveCallingConfig(
+        stunServerUrl: String,
+        turnServerUrl: String,
+        webrtcEnabled: Boolean
+    ) {
+        context.lumiDataStore.edit { prefs ->
+            prefs[Keys.STUN_URL] = stunServerUrl.trim().ifBlank { "stun:stun.l.google.com:19302" }
+            prefs[Keys.TURN_URL] = turnServerUrl.trim()
+            prefs[Keys.WEBRTC_ENABLED] = webrtcEnabled
         }
     }
 }

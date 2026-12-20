@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -74,8 +75,10 @@ import com.example.data.Conversation
 import com.example.data.PublicProfile
 import com.example.data.UiState
 import com.example.localization.LocalizedCopy
+import com.example.ui.components.AnimatedEntranceItem
 import com.example.ui.components.AvatarCircle
 import com.example.ui.components.EmptyStateIllustration
+import com.example.ui.components.bouncePressScale
 import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.AvatarPalette
 import com.example.ui.theme.ChatThemes
@@ -258,7 +261,7 @@ fun ChatsScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(filtered, key = { it.id }) { conv ->
+                        itemsIndexed(filtered, key = { _, it -> it.id }) { idx, conv ->
                             val peerUid = conv.memberUids.firstOrNull { it != currentUserId }
                             val peerProfile = if (conv.conversationType == "direct" && peerUid != null) {
                                 profileMap[peerUid]
@@ -269,6 +272,7 @@ fun ChatsScreen(
                             val isMuted = currentUserId in conv.mutedBy
                             val activeTheme = findChatTheme(chatThemes[conv.id] ?: conv.themeId)
 
+                            AnimatedEntranceItem(index = idx) {
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.surface,
@@ -278,6 +282,7 @@ fun ChatsScreen(
                                 ) else null,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .bouncePressScale(0.97f)
                                     .clip(RoundedCornerShape(20.dp))
                                     .combinedClickable(
                                         onClick = { onOpenConversation(conv) },
@@ -375,6 +380,7 @@ fun ChatsScreen(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }

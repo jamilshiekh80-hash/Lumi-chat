@@ -859,7 +859,15 @@ class LumiRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    suspend fun logCall(peerUid: String, peerName: String, peerColor: String, callType: String, status: String): Result<Unit> {
+    suspend fun logCall(
+        peerUid: String,
+        peerName: String,
+        peerColor: String,
+        callType: String,
+        status: String,
+        durationSeconds: Long = 0L,
+        direction: String = "outgoing"
+    ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         return try {
             val id = "c_${UUID.randomUUID().toString().replace("-", "").take(16)}"
@@ -869,8 +877,8 @@ class LumiRepository(private val db: FirebaseFirestore) {
                     "peerName" to peerName.ifBlank { "Contact" }.take(80),
                     "peerAvatarColor" to peerColor.take(20),
                     "callType" to if (callType == "video") "video" else "audio",
-                    "direction" to "outgoing",
-                    "durationSeconds" to 0L,
+                    "direction" to direction,
+                    "durationSeconds" to durationSeconds.coerceIn(0L, 86400L),
                     "status" to status,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
@@ -880,6 +888,84 @@ class LumiRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, "users/$uid/calls")
+            Result.failure(e)
+        }
+    }
+
+    fun observeCallSignals(): Flow<List<CallSignal>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("call_signals")
+                .whereArrayContains("participantUids", uid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(CallSignal::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+                }
+                .logFirestoreErrors(OperationType.LIST, "call_signals", uid)
+        )
+    }
+
+    suspend fun createCallSignal(
+        caller: PublicProfile?,
+        callerFallbackName: String,
+        calleeUid: String,
+        calleeName: String,
+        calleeColor: String,
+        callType: String,
+        stunServer: String
+    ): Result<String> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        return try {
+            val signalId = "sig_${UUID.randomUUID().toString().replace("-", "").take(18)}"
+            val safeCallee = if (calleeUid == uid || calleeUid.isBlank()) "peer_unavailable" else calleeUid
+            if (safeCallee == "peer_unavailable") {
+                return Result.failure(IllegalArgumentException("Cannot call yourself."))
+            }
+            val payload = mapOf(
+                "callerUid" to uid,
+                "callerName" to (caller?.fullName?.ifBlank { callerFallbackName } ?: callerFallbackName).ifBlank { "Member" }.take(80),
+                "callerAvatarColor" to (caller?.avatarColor ?: "#3B82F6").take(20),
+                "calleeUid" to safeCallee.take(128),
+                "calleeName" to calleeName.ifBlank { "Contact" }.take(80),
+                "calleeAvatarColor" to calleeColor.take(20),
+                "callType" to if (callType == "video") "video" else "audio",
+                "status" to "ringing",
+                "stunServer" to stunServer.trim().ifBlank { "stun:stun.l.google.com:19302" }.take(256),
+                "sdpOffer" to "lumichat-webrtc-offer-ready",
+                "sdpAnswer" to "",
+                "participantUids" to listOf(uid, safeCallee),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("call_signals").document(signalId).set(payload).await()
+            Result.success(signalId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "call_signals")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateCallSignalStatus(
+        signalId: String,
+        status: String,
+        sdpAnswer: String? = null
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            val updateMap = buildMap<String, Any> {
+                put("status", status)
+                if (sdpAnswer != null) put("sdpAnswer", sdpAnswer.take(8000))
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.collection("call_signals").document(signalId).update(updateMap).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "call_signals/$signalId")
             Result.failure(e)
         }
     }

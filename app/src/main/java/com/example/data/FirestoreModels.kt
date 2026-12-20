@@ -158,8 +158,28 @@ data class CallRecord(
     val callType: String = "audio",
     val direction: String = "outgoing",
     val durationSeconds: Long = 0L,
-    val status: String = "setup_required",
+    val status: String = "connected",
     @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CallSignal(
+    @DocumentId val id: String = "",
+    val callerUid: String = "",
+    val callerName: String = "",
+    val callerAvatarColor: String = "#3B82F6",
+    val calleeUid: String = "",
+    val calleeName: String = "",
+    val calleeAvatarColor: String = "#8B5CF6",
+    val callType: String = "audio",
+    val status: String = "ringing",
+    val stunServer: String = "stun:stun.l.google.com:19302",
+    val sdpOffer: String = "",
+    val sdpAnswer: String = "",
+    val participantUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
 @Keep

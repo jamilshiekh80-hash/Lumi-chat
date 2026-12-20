@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
@@ -70,8 +71,10 @@ import com.example.data.UiState
 import com.example.data.UserBlock
 import com.example.localization.LocalizedCopy
 import com.example.localization.findLanguage
+import com.example.ui.components.AnimatedEntranceItem
 import com.example.ui.components.AvatarCircle
 import com.example.ui.components.EmptyStateIllustration
+import com.example.ui.components.bouncePressScale
 
 @Composable
 fun FriendsScreen(
@@ -409,9 +412,10 @@ fun DiscoverScreen(
                         )
                     }
                 } else {
-                    items(filtered, key = { it.userId }) { person ->
+                    itemsIndexed(filtered, key = { _, it -> it.userId }) { idx, person ->
                         val req = requestMap[person.userId]
                         val lang = findLanguage(person.preferredLanguage)
+                        AnimatedEntranceItem(index = idx) {
                         Surface(
                             shape = RoundedCornerShape(22.dp),
                             color = MaterialTheme.colorScheme.surface,
@@ -420,6 +424,7 @@ fun DiscoverScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp)
+                                .bouncePressScale(0.97f)
                                 .clickable { selectedProfile = person }
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
@@ -501,6 +506,7 @@ fun DiscoverScreen(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }

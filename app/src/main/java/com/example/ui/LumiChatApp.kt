@@ -1,8 +1,16 @@
 package com.example.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,8 +39,6 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -47,6 +53,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -59,6 +66,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.data.Conversation
+import com.example.data.LocalAppearancePrefs
 import com.example.data.LumiRepository
 import com.example.data.PreferencesStore
 import com.example.data.TranslationRepository
@@ -67,6 +75,8 @@ import com.example.data.UserSettings
 import com.example.data.signOutUser
 import com.example.localization.findLanguage
 import com.example.localization.localizedStrings
+import com.example.ui.components.FloatingPopupToast
+import com.example.ui.components.Lumi3DIntroOverlay
 import com.example.ui.screens.ActiveCallSession
 import com.example.ui.screens.CallSessionScreen
 import com.example.ui.screens.CallsScreen
@@ -74,6 +84,7 @@ import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatsScreen
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.FriendsScreen
+import com.example.ui.screens.IncomingCallPopupDialog
 import com.example.ui.screens.ProfileSettingsScreen
 import com.example.ui.screens.ProfileSetupOrEditScreen
 import com.example.ui.screens.WelcomeAuthScreen
@@ -94,9 +105,10 @@ fun LumiChatRoot() {
     val context = LocalContext.current
     val prefsStore = remember { PreferencesStore(context) }
     val localPrefs by prefsStore.appearanceFlow.collectAsStateWithLifecycle(
-        initialValue = com.example.data.LocalAppearancePrefs()
+        initialValue = LocalAppearancePrefs()
     )
 
+    var showIntroSplash by remember { mutableStateOf(true) }
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -115,39 +127,51 @@ fun LumiChatRoot() {
             globalThemeId = localPrefs.globalThemeId,
             darkTheme = localPrefs.darkMode
         ) {
-            if (currentUser == null) {
-                WelcomeAuthScreen(
-                    strings = strings,
-                    onAuthSuccess = { currentUser = Firebase.auth.currentUser }
-                )
-            } else {
-                val user = currentUser!!
-                key(user.uid) {
-                    val vm: MainViewModel = viewModel(
-                        key = user.uid,
-                        factory = viewModelFactory {
-                            initializer {
-                                val db = FirebaseFirestore.getInstance(
-                                    context.applicationContext.getString(R.string.firestore_database_id)
-                                )
-                                MainViewModel(
-                                    currentUserId = user.uid,
-                                    userEmail = user.email.orEmpty(),
-                                    userDisplayName = user.displayName.orEmpty(),
-                                    userPhotoUrl = user.photoUrl?.toString(),
-                                    repository = LumiRepository(db),
-                                    translationRepository = TranslationRepository(),
-                                    preferencesStore = prefsStore
-                                )
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (currentUser == null) {
+                    WelcomeAuthScreen(
+                        strings = strings,
+                        onAuthSuccess = { currentUser = Firebase.auth.currentUser }
+                    )
+                } else {
+                    val user = currentUser!!
+                    key(user.uid) {
+                        val vm: MainViewModel = viewModel(
+                            key = user.uid,
+                            factory = viewModelFactory {
+                                initializer {
+                                    val db = FirebaseFirestore.getInstance(
+                                        context.applicationContext.getString(R.string.firestore_database_id)
+                                    )
+                                    MainViewModel(
+                                        currentUserId = user.uid,
+                                        userEmail = user.email.orEmpty(),
+                                        userDisplayName = user.displayName.orEmpty(),
+                                        userPhotoUrl = user.photoUrl?.toString(),
+                                        repository = LumiRepository(db),
+                                        translationRepository = TranslationRepository(),
+                                        preferencesStore = prefsStore
+                                    )
+                                }
                             }
-                        }
-                    )
-                    AuthenticatedShell(
-                        viewModel = vm,
-                        userEmail = user.email.orEmpty(),
-                        userDisplayName = user.displayName.orEmpty(),
-                        userPhotoUrl = user.photoUrl?.toString()
-                    )
+                        )
+                        AuthenticatedShell(
+                            viewModel = vm,
+                            localPrefs = localPrefs,
+                            userEmail = user.email.orEmpty(),
+                            userDisplayName = user.displayName.orEmpty(),
+                            userPhotoUrl = user.photoUrl?.toString()
+                        )
+                    }
+                }
+
+                // Cinematic 3D Intro & Opening Logo Visual
+                AnimatedVisibility(
+                    visible = showIntroSplash,
+                    enter = fadeIn(tween(150)),
+                    exit = fadeOut(tween(520)) + scaleOut(targetScale = 1.12f, animationSpec = tween(520))
+                ) {
+                    Lumi3DIntroOverlay(onFinished = { showIntroSplash = false })
                 }
             }
         }
@@ -157,6 +181,7 @@ fun LumiChatRoot() {
 @Composable
 private fun AuthenticatedShell(
     viewModel: MainViewModel,
+    localPrefs: LocalAppearancePrefs,
     userEmail: String,
     userDisplayName: String,
     userPhotoUrl: String?
@@ -164,7 +189,6 @@ private fun AuthenticatedShell(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
-    val snackbarHostState = remember { SnackbarHostState() }
 
     val profileState by viewModel.myProfile.collectAsStateWithLifecycle()
     val publicProfilesState by viewModel.publicProfiles.collectAsStateWithLifecycle()
@@ -174,6 +198,7 @@ private fun AuthenticatedShell(
     val friendRequestsState by viewModel.friendRequests.collectAsStateWithLifecycle()
     val blocks by viewModel.blocks.collectAsStateWithLifecycle()
     val callsState by viewModel.calls.collectAsStateWithLifecycle()
+    val callSignals by viewModel.callSignals.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val favoriteStickers by viewModel.favoriteStickers.collectAsStateWithLifecycle()
     val activeConversationId by viewModel.activeConversationId.collectAsStateWithLifecycle()
@@ -189,239 +214,315 @@ private fun AuthenticatedShell(
     var selectedTab by remember { mutableIntStateOf(0) }
     var editingProfile by remember { mutableStateOf(false) }
     var activeCall by remember { mutableStateOf<ActiveCallSession?>(null) }
+    var popupMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { msg ->
-            snackbarHostState.showSnackbar(msg)
+            popupMessage = msg
         }
     }
+
+    val incomingSignal = callSignals.firstOrNull {
+        it.calleeUid == viewModel.currentUserId && it.status == "ringing" && activeCall == null
+    }
+    val activeLiveSignal = activeCall?.signalId?.let { id -> callSignals.firstOrNull { it.id == id } }
 
     val publicProfiles = (publicProfilesState as? UiState.Success)?.data ?: emptyList()
     val conversations = (conversationsState as? UiState.Success)?.data ?: emptyList()
     val activeConversation: Conversation? = conversations.firstOrNull { it.id == activeConversationId }
+
+    fun launchCall(peerUid: String, peerName: String, peerColor: String, callType: String) {
+        viewModel.startCallSignal(
+            peerUid = peerUid,
+            peerName = peerName,
+            peerColor = peerColor,
+            callType = callType,
+            stunServer = localPrefs.stunServerUrl
+        ) { signalId ->
+            activeCall = ActiveCallSession(
+                peerUid = peerUid,
+                peerName = peerName,
+                peerColor = peerColor,
+                callType = callType,
+                signalId = signalId,
+                isIncoming = false
+            )
+        }
+    }
 
     CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
         LumiChatTheme(
             globalThemeId = settings.globalThemeId,
             darkTheme = settings.darkMode
         ) {
-            when {
-                activeCall != null -> {
-                    CallSessionScreen(
-                        session = activeCall!!,
-                        onEndCall = { activeCall = null }
-                    )
-                }
-
-                profileState is UiState.Loading -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                }
-
-                (profileState as? UiState.Success)?.data == null || editingProfile -> {
-                    val existing = (profileState as? UiState.Success)?.data
-                    ProfileSetupOrEditScreen(
-                        existingProfile = existing,
-                        defaultName = userDisplayName,
-                        photoUrl = userPhotoUrl,
-                        isSaving = isSaving,
-                        isFirstTime = existing == null,
-                        onSave = { name, username, bio, country, lang, interests, color, visibility ->
-                            viewModel.saveProfile(
-                                fullName = name,
-                                username = username,
-                                bio = bio,
-                                country = country,
-                                preferredLanguage = lang,
-                                interests = interests,
-                                avatarColor = color,
-                                visibility = visibility,
-                                onSaved = { editingProfile = false }
-                            )
-                        },
-                        onCancel = if (existing != null) ({ editingProfile = false }) else null
-                    )
-                }
-
-                activeConversation != null -> {
-                    val conv = activeConversation
-                    ChatDetailScreen(
-                        conversation = conv,
-                        currentUserId = viewModel.currentUserId,
-                        strings = strings,
-                        translationLangCode = settings.translationLanguage,
-                        activeThemeId = chatThemes[conv.id] ?: conv.themeId,
-                        messagesState = activeMessagesState,
-                        translations = translations,
-                        publicProfiles = publicProfiles,
-                        favoriteStickers = favoriteStickers,
-                        onBack = { viewModel.selectConversation(null) },
-                        onSendText = { text, replyTo -> viewModel.sendTextMessage(conv, text, replyTo) },
-                        onSendSticker = { sticker -> viewModel.sendSticker(conv, sticker) },
-                        onSendAttachment = { name, mime, size -> viewModel.sendAttachment(conv, name, mime, size) },
-                        onToggleReaction = { msg, emoji -> viewModel.toggleReaction(conv.id, msg, emoji) },
-                        onTogglePin = { msg -> viewModel.togglePinMessage(conv.id, msg) },
-                        onToggleStar = { msg -> viewModel.toggleStarMessage(conv.id, msg) },
-                        onEditMessage = { msg, newText -> viewModel.editMessage(conv.id, msg.id, newText) },
-                        onDeleteMessage = { msg -> viewModel.deleteMessage(conv.id, msg.id) },
-                        onTranslateMessage = { msg -> viewModel.translateOrToggleMessage(msg, settings.translationLanguage) },
-                        onSelectChatTheme = { themeId -> viewModel.setChatTheme(conv.id, themeId) },
-                        onToggleFavoriteSticker = { sticker -> viewModel.toggleFavoriteSticker(sticker) },
-                        onStartCall = { peerUid, peerName, peerColor, type ->
-                            viewModel.logCallAttempt(peerUid, peerName, peerColor, type)
-                            activeCall = ActiveCallSession(peerUid, peerName, peerColor, type)
-                        },
-                        onLeaveGroup = { viewModel.leaveGroup(conv) {} },
-                        onCopyFeedback = { viewModel.emitMessage(it) }
-                    )
-                }
-
-                else -> {
-                    val tabs = listOf(
-                        NavTab(strings.chats, Icons.Rounded.ChatBubble, Icons.Outlined.ChatBubbleOutline),
-                        NavTab(strings.friends, Icons.Rounded.Group, Icons.Outlined.Group),
-                        NavTab(strings.discover, Icons.Rounded.Explore, Icons.Outlined.Explore),
-                        NavTab(strings.calls, Icons.Rounded.Call, Icons.Outlined.Call),
-                        NavTab(strings.profile, Icons.Rounded.Person, Icons.Outlined.Person)
-                    )
-
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val useRail = maxWidth >= 600.dp
-
-                        Scaffold(
-                            snackbarHost = { SnackbarHost(snackbarHostState) },
-                            contentWindowInsets = WindowInsets.navigationBars,
-                            bottomBar = {
-                                if (!useRail) {
-                                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                                        tabs.forEachIndexed { idx, tab ->
-                                            val selected = selectedTab == idx
-                                            NavigationBarItem(
-                                                selected = selected,
-                                                onClick = { selectedTab = idx },
-                                                icon = {
-                                                    Icon(
-                                                        if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                        contentDescription = tab.label
-                                                    )
-                                                },
-                                                label = { Text(tab.label, maxLines = 1) }
-                                            )
-                                        }
-                                    }
-                                }
+            Box(modifier = Modifier.fillMaxSize()) {
+                when {
+                    activeCall != null -> {
+                        val session = activeCall!!
+                        CallSessionScreen(
+                            session = session,
+                            liveSignal = activeLiveSignal,
+                            stunServer = localPrefs.stunServerUrl,
+                            onEndCall = { duration ->
+                                viewModel.endCallSignal(
+                                    signalId = session.signalId,
+                                    peerUid = session.peerUid,
+                                    peerName = session.peerName,
+                                    peerColor = session.peerColor,
+                                    callType = session.callType,
+                                    durationSeconds = duration
+                                )
+                                activeCall = null
                             }
-                        ) { innerPadding ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .statusBarsPadding()
-                                    .padding(innerPadding)
-                            ) {
-                                if (useRail) {
-                                    NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
-                                        tabs.forEachIndexed { idx, tab ->
-                                            val selected = selectedTab == idx
-                                            NavigationRailItem(
-                                                selected = selected,
-                                                onClick = { selectedTab = idx },
-                                                icon = {
-                                                    Icon(
-                                                        if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                        contentDescription = tab.label
-                                                    )
-                                                },
-                                                label = { Text(tab.label) }
-                                            )
+                        )
+                    }
+
+                    profileState is UiState.Loading -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
+
+                    (profileState as? UiState.Success)?.data == null || editingProfile -> {
+                        val existing = (profileState as? UiState.Success)?.data
+                        ProfileSetupOrEditScreen(
+                            existingProfile = existing,
+                            defaultName = userDisplayName,
+                            photoUrl = userPhotoUrl,
+                            isSaving = isSaving,
+                            isFirstTime = existing == null,
+                            onSave = { name, username, bio, country, lang, interests, color, visibility ->
+                                viewModel.saveProfile(
+                                    fullName = name,
+                                    username = username,
+                                    bio = bio,
+                                    country = country,
+                                    preferredLanguage = lang,
+                                    interests = interests,
+                                    avatarColor = color,
+                                    visibility = visibility,
+                                    onSaved = { editingProfile = false }
+                                )
+                            },
+                            onCancel = if (existing != null) ({ editingProfile = false }) else null
+                        )
+                    }
+
+                    activeConversation != null -> {
+                        val conv = activeConversation
+                        ChatDetailScreen(
+                            conversation = conv,
+                            currentUserId = viewModel.currentUserId,
+                            strings = strings,
+                            translationLangCode = settings.translationLanguage,
+                            activeThemeId = chatThemes[conv.id] ?: conv.themeId,
+                            messagesState = activeMessagesState,
+                            translations = translations,
+                            publicProfiles = publicProfiles,
+                            favoriteStickers = favoriteStickers,
+                            onBack = { viewModel.selectConversation(null) },
+                            onSendText = { text, replyTo -> viewModel.sendTextMessage(conv, text, replyTo) },
+                            onSendSticker = { sticker -> viewModel.sendSticker(conv, sticker) },
+                            onSendAttachment = { name, mime, size -> viewModel.sendAttachment(conv, name, mime, size) },
+                            onToggleReaction = { msg, emoji -> viewModel.toggleReaction(conv.id, msg, emoji) },
+                            onTogglePin = { msg -> viewModel.togglePinMessage(conv.id, msg) },
+                            onToggleStar = { msg -> viewModel.toggleStarMessage(conv.id, msg) },
+                            onEditMessage = { msg, newText -> viewModel.editMessage(conv.id, msg.id, newText) },
+                            onDeleteMessage = { msg -> viewModel.deleteMessage(conv.id, msg.id) },
+                            onTranslateMessage = { msg -> viewModel.translateOrToggleMessage(msg, settings.translationLanguage) },
+                            onSelectChatTheme = { themeId -> viewModel.setChatTheme(conv.id, themeId) },
+                            onToggleFavoriteSticker = { sticker -> viewModel.toggleFavoriteSticker(sticker) },
+                            onStartCall = { peerUid, peerName, peerColor, type ->
+                                launchCall(peerUid, peerName, peerColor, type)
+                            },
+                            onLeaveGroup = { viewModel.leaveGroup(conv) {} },
+                            onCopyFeedback = { viewModel.emitMessage(it) }
+                        )
+                    }
+
+                    else -> {
+                        val tabs = listOf(
+                            NavTab(strings.chats, Icons.Rounded.ChatBubble, Icons.Outlined.ChatBubbleOutline),
+                            NavTab(strings.friends, Icons.Rounded.Group, Icons.Outlined.Group),
+                            NavTab(strings.discover, Icons.Rounded.Explore, Icons.Outlined.Explore),
+                            NavTab(strings.calls, Icons.Rounded.Call, Icons.Outlined.Call),
+                            NavTab(strings.profile, Icons.Rounded.Person, Icons.Outlined.Person)
+                        )
+
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val useRail = maxWidth >= 600.dp
+
+                            Scaffold(
+                                contentWindowInsets = WindowInsets.navigationBars,
+                                bottomBar = {
+                                    if (!useRail) {
+                                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                                            tabs.forEachIndexed { idx, tab ->
+                                                val selected = selectedTab == idx
+                                                NavigationBarItem(
+                                                    selected = selected,
+                                                    onClick = { selectedTab = idx },
+                                                    icon = {
+                                                        Icon(
+                                                            if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                            contentDescription = tab.label,
+                                                            modifier = Modifier.scale(if (selected) 1.12f else 1f)
+                                                        )
+                                                    },
+                                                    label = { Text(tab.label, maxLines = 1) }
+                                                )
+                                            }
                                         }
                                     }
                                 }
-
-                                AnimatedContent(
-                                    targetState = selectedTab,
-                                    transitionSpec = { fadeIn() togetherWith fadeOut() },
-                                    modifier = Modifier.weight(1f),
-                                    label = "mainTabContent"
-                                ) { tab ->
-                                    when (tab) {
-                                        0 -> ChatsScreen(
-                                            currentUserId = viewModel.currentUserId,
-                                            strings = strings,
-                                            conversationsState = conversationsState,
-                                            publicProfiles = publicProfiles,
-                                            chatThemes = chatThemes,
-                                            notifications = notifications,
-                                            onOpenConversation = { viewModel.selectConversation(it.id) },
-                                            onStartDirectChat = { peer -> viewModel.openDirectChat(peer) {} },
-                                            onCreateGroup = { title, desc, members, color, themeId ->
-                                                viewModel.createGroup(title, desc, members, color, themeId) {}
-                                            },
-                                            onTogglePin = { viewModel.toggleConversationFlag(it, "pinnedBy") },
-                                            onToggleMute = { viewModel.toggleConversationFlag(it, "mutedBy") },
-                                            onToggleArchive = { viewModel.toggleConversationFlag(it, "archivedBy") },
-                                            onMarkNotificationRead = { viewModel.markNotificationRead(it) },
-                                            onGoToDiscover = { selectedTab = 2 }
-                                        )
-                                        1 -> FriendsScreen(
-                                            currentUserId = viewModel.currentUserId,
-                                            strings = strings,
-                                            requestsState = friendRequestsState,
-                                            publicProfiles = publicProfiles,
-                                            blocks = blocks,
-                                            onAcceptRequest = { viewModel.respondToRequest(it, true) },
-                                            onRejectRequest = { viewModel.respondToRequest(it, false) },
-                                            onRemoveFriend = { viewModel.removeFriend(it) },
-                                            onMessageUser = { peer -> viewModel.openDirectChat(peer) {} },
-                                            onCallUser = { peer ->
-                                                viewModel.logCallAttempt(peer.userId, peer.fullName, peer.avatarColor, "audio")
-                                                activeCall = ActiveCallSession(peer.userId, peer.fullName, peer.avatarColor, "audio")
-                                            },
-                                            onGoToDiscover = { selectedTab = 2 }
-                                        )
-                                        2 -> DiscoverScreen(
-                                            currentUserId = viewModel.currentUserId,
-                                            strings = strings,
-                                            publicProfilesState = publicProfilesState,
-                                            friendRequests = (friendRequestsState as? UiState.Success)?.data ?: emptyList(),
-                                            blocks = blocks,
-                                            onSendRequest = { viewModel.sendFriendRequest(it) },
-                                            onMessageUser = { peer -> viewModel.openDirectChat(peer) {} },
-                                            onBlockUser = { viewModel.blockUser(it) },
-                                            onReportUser = { uid, reason, details -> viewModel.reportUser(uid, reason, details) }
-                                        )
-                                        3 -> CallsScreen(
-                                            strings = strings,
-                                            callsState = callsState,
-                                            onCallAgain = { call ->
-                                                viewModel.logCallAttempt(call.peerUid, call.peerName, call.peerAvatarColor, call.callType)
-                                                activeCall = ActiveCallSession(call.peerUid, call.peerName, call.peerAvatarColor, call.callType)
+                            ) { innerPadding ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .statusBarsPadding()
+                                        .padding(innerPadding)
+                                ) {
+                                    if (useRail) {
+                                        NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+                                            tabs.forEachIndexed { idx, tab ->
+                                                val selected = selectedTab == idx
+                                                NavigationRailItem(
+                                                    selected = selected,
+                                                    onClick = { selectedTab = idx },
+                                                    icon = {
+                                                        Icon(
+                                                            if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                            contentDescription = tab.label
+                                                        )
+                                                    },
+                                                    label = { Text(tab.label) }
+                                                )
                                             }
-                                        )
-                                        4 -> ProfileSettingsScreen(
-                                            profile = (profileState as? UiState.Success)?.data,
-                                            userEmail = userEmail,
-                                            settings = settings,
-                                            blocks = blocks,
-                                            strings = strings,
-                                            onEditProfile = { editingProfile = true },
-                                            onUpdateSettings = { viewModel.updateSettings(it) },
-                                            onUnblockUser = { viewModel.unblockUser(it) },
-                                            onDeleteAccountData = {
-                                                viewModel.deleteAccountData {
+                                        }
+                                    }
+
+                                    AnimatedContent(
+                                        targetState = selectedTab,
+                                        transitionSpec = {
+                                            val dir = if (targetState > initialState) 1 else -1
+                                            (slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { dir * it / 8 } +
+                                                fadeIn(tween(220)) +
+                                                scaleIn(initialScale = 0.96f)) togetherWith
+                                                (slideOutHorizontally(tween(180)) { -dir * it / 12 } + fadeOut(tween(160)))
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        label = "mainTabContent"
+                                    ) { tab ->
+                                        when (tab) {
+                                            0 -> ChatsScreen(
+                                                currentUserId = viewModel.currentUserId,
+                                                strings = strings,
+                                                conversationsState = conversationsState,
+                                                publicProfiles = publicProfiles,
+                                                chatThemes = chatThemes,
+                                                notifications = notifications,
+                                                onOpenConversation = { viewModel.selectConversation(it.id) },
+                                                onStartDirectChat = { peer -> viewModel.openDirectChat(peer) {} },
+                                                onCreateGroup = { title, desc, members, color, themeId ->
+                                                    viewModel.createGroup(title, desc, members, color, themeId) {}
+                                                },
+                                                onTogglePin = { viewModel.toggleConversationFlag(it, "pinnedBy") },
+                                                onToggleMute = { viewModel.toggleConversationFlag(it, "mutedBy") },
+                                                onToggleArchive = { viewModel.toggleConversationFlag(it, "archivedBy") },
+                                                onMarkNotificationRead = { viewModel.markNotificationRead(it) },
+                                                onGoToDiscover = { selectedTab = 2 }
+                                            )
+                                            1 -> FriendsScreen(
+                                                currentUserId = viewModel.currentUserId,
+                                                strings = strings,
+                                                requestsState = friendRequestsState,
+                                                publicProfiles = publicProfiles,
+                                                blocks = blocks,
+                                                onAcceptRequest = { viewModel.respondToRequest(it, true) },
+                                                onRejectRequest = { viewModel.respondToRequest(it, false) },
+                                                onRemoveFriend = { viewModel.removeFriend(it) },
+                                                onMessageUser = { peer -> viewModel.openDirectChat(peer) {} },
+                                                onCallUser = { peer ->
+                                                    launchCall(peer.userId, peer.fullName, peer.avatarColor, "audio")
+                                                },
+                                                onGoToDiscover = { selectedTab = 2 }
+                                            )
+                                            2 -> DiscoverScreen(
+                                                currentUserId = viewModel.currentUserId,
+                                                strings = strings,
+                                                publicProfilesState = publicProfilesState,
+                                                friendRequests = (friendRequestsState as? UiState.Success)?.data ?: emptyList(),
+                                                blocks = blocks,
+                                                onSendRequest = { viewModel.sendFriendRequest(it) },
+                                                onMessageUser = { peer -> viewModel.openDirectChat(peer) {} },
+                                                onBlockUser = { viewModel.blockUser(it) },
+                                                onReportUser = { uid, reason, details -> viewModel.reportUser(uid, reason, details) }
+                                            )
+                                            3 -> CallsScreen(
+                                                strings = strings,
+                                                callsState = callsState,
+                                                callingPrefs = localPrefs,
+                                                onSaveCallingConfig = { stun, turn, enabled ->
+                                                    viewModel.saveCallingConfig(stun, turn, enabled)
+                                                },
+                                                onCallAgain = { call ->
+                                                    launchCall(call.peerUid, call.peerName, call.peerAvatarColor, call.callType)
+                                                }
+                                            )
+                                            4 -> ProfileSettingsScreen(
+                                                profile = (profileState as? UiState.Success)?.data,
+                                                userEmail = userEmail,
+                                                settings = settings,
+                                                blocks = blocks,
+                                                strings = strings,
+                                                onEditProfile = { editingProfile = true },
+                                                onUpdateSettings = { viewModel.updateSettings(it) },
+                                                onUnblockUser = { viewModel.unblockUser(it) },
+                                                onDeleteAccountData = {
+                                                    viewModel.deleteAccountData {
+                                                        signOutUser(credentialManager, scope)
+                                                    }
+                                                },
+                                                onSignOut = {
                                                     signOutUser(credentialManager, scope)
                                                 }
-                                            },
-                                            onSignOut = {
-                                                signOutUser(credentialManager, scope)
-                                            }
-                                        )
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+
+                // Live Incoming Call Popup anywhere in the app
+                incomingSignal?.let { signal ->
+                    IncomingCallPopupDialog(
+                        signal = signal,
+                        onAccept = {
+                            viewModel.respondToCallSignal(signal, true) {
+                                activeCall = ActiveCallSession(
+                                    peerUid = signal.callerUid,
+                                    peerName = signal.callerName,
+                                    peerColor = signal.callerAvatarColor,
+                                    callType = signal.callType,
+                                    signalId = signal.id,
+                                    isIncoming = true
+                                )
+                            }
+                        },
+                        onDecline = {
+                            viewModel.respondToCallSignal(signal, false)
+                        }
+                    )
+                }
+
+                // Animated Floating Popup Toast
+                FloatingPopupToast(
+                    message = popupMessage,
+                    onDismiss = { popupMessage = null },
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
             }
         }
     }

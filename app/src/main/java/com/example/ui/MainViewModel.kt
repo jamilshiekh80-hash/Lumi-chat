@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppNotification
 import com.example.data.CallRecord
+import com.example.data.CallSignal
 import com.example.data.Conversation
 import com.example.data.FavoriteSticker
 import com.example.data.FriendRequest
@@ -111,6 +112,17 @@ class MainViewModel(
 
     val calls: StateFlow<UiState<List<CallRecord>>> =
         repository.observeCalls().toSafeUiState("Failed to load call history.")
+
+    val callSignals: StateFlow<List<CallSignal>> =
+        repository.observeCallSignals()
+            .catch { error ->
+                val fsError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (fsError == null && error is CancellationException) throw error
+                emit(emptyList())
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val notifications: StateFlow<List<AppNotification>> =
         repository.observeNotifications()
@@ -443,7 +455,88 @@ class MainViewModel(
 
     fun logCallAttempt(peerUid: String, peerName: String, peerColor: String, callType: String) {
         viewModelScope.launch {
-            repository.logCall(peerUid, peerName, peerColor, callType, "setup_required")
+            repository.logCall(peerUid, peerName, peerColor, callType, "signaled")
+        }
+    }
+
+    fun startCallSignal(
+        peerUid: String,
+        peerName: String,
+        peerColor: String,
+        callType: String,
+        stunServer: String,
+        onSignalReady: (String?) -> Unit
+    ) {
+        val me = (myProfile.value as? UiState.Success)?.data
+        viewModelScope.launch {
+            val res = repository.createCallSignal(
+                caller = me,
+                callerFallbackName = userDisplayName.ifBlank { "Member" },
+                calleeUid = peerUid,
+                calleeName = peerName,
+                calleeColor = peerColor,
+                callType = callType,
+                stunServer = stunServer
+            )
+            res.onSuccess { signalId ->
+                repository.logCall(peerUid, peerName, peerColor, callType, "signaled", direction = "outgoing")
+                _events.tryEmit("Ringing $peerName via live signaling...")
+                onSignalReady(signalId)
+            }.onFailure { err ->
+                repository.logCall(peerUid, peerName, peerColor, callType, "setup_required", direction = "outgoing")
+                _events.tryEmit(err.message ?: "Opened local call preview")
+                onSignalReady(null)
+            }
+        }
+    }
+
+    fun respondToCallSignal(signal: CallSignal, accept: Boolean, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            val status = if (accept) "connected" else "declined"
+            val sdpAnswer = if (accept) "lumichat-webrtc-answer-accepted" else ""
+            repository.updateCallSignalStatus(signal.id, status, sdpAnswer)
+                .onSuccess {
+                    if (!accept) {
+                        repository.logCall(
+                            signal.callerUid,
+                            signal.callerName,
+                            signal.callerAvatarColor,
+                            signal.callType,
+                            "declined",
+                            direction = "incoming"
+                        )
+                    }
+                    _events.tryEmit(if (accept) "Connected to ${signal.callerName}" else "Call declined")
+                    onDone()
+                }.onFailure {
+                    _events.tryEmit(it.message ?: "Could not update call")
+                }
+        }
+    }
+
+    fun endCallSignal(
+        signalId: String?,
+        peerUid: String,
+        peerName: String,
+        peerColor: String,
+        callType: String,
+        durationSeconds: Long
+    ) {
+        viewModelScope.launch {
+            if (!signalId.isNullOrBlank()) {
+                repository.updateCallSignalStatus(signalId, "ended")
+            }
+            if (durationSeconds > 0L) {
+                repository.logCall(peerUid, peerName, peerColor, callType, "ended", durationSeconds, "outgoing")
+            }
+            _events.tryEmit("Call ended")
+        }
+    }
+
+    fun saveCallingConfig(stunUrl: String, turnUrl: String, enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.saveCallingConfig(stunUrl, turnUrl, enabled)
+            _events.tryEmit("Live WebRTC calling setup saved!")
         }
     }
 
