@@ -90,6 +90,7 @@ data class Conversation(
     val pinnedBy: List<String> = emptyList(),
     val mutedBy: List<String> = emptyList(),
     val archivedBy: List<String> = emptyList(),
+    val typingUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -105,20 +106,41 @@ data class Message(
     val stickerId: String? = null,
     val stickerEmoji: String? = null,
     val stickerLabel: String? = null,
+    val attachmentId: String? = null,
     val attachmentName: String? = null,
     val attachmentMime: String? = null,
     val attachmentSizeBytes: Long? = null,
+    val attachmentChunkCount: Int? = null,
+    val attachmentPreviewBase64: String? = null,
     val replyToId: String? = null,
     val replyToText: String? = null,
     val replyToSenderName: String? = null,
     val reactionEntries: List<String> = emptyList(),
     val pinned: Boolean = false,
     val starredBy: List<String> = emptyList(),
+    val deliveredTo: List<String> = emptyList(),
+    val readBy: List<String> = emptyList(),
     val edited: Boolean = false,
     val deleted: Boolean = false,
     val memberUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AttachmentChunk(
+    @DocumentId val id: String = "",
+    val attachmentId: String = "",
+    val chunkIndex: Int = 0,
+    val totalChunks: Int = 1,
+    val dataBase64: String = "",
+    val fileName: String = "",
+    val mimeType: String = "application/octet-stream",
+    val sizeBytes: Long = 0L,
+    val senderId: String = "",
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null
 )
 
 @Keep
@@ -180,6 +202,18 @@ data class CallSignal(
     val participantUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class IceCandidateDoc(
+    @DocumentId val id: String = "",
+    val senderUid: String = "",
+    val sdpMid: String = "",
+    val sdpMLineIndex: Int = 0,
+    val candidate: String = "",
+    val participantUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null
 )
 
 @Keep

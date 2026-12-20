@@ -30,6 +30,8 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Done
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Palette
@@ -336,15 +338,38 @@ fun ChatsScreen(
                                             }
                                         }
                                         Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = conv.lastMessageText.ifBlank { "Tap to start chatting" },
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal
-                                            ),
-                                            color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        val isPeerTyping = conv.typingUids.any { it != currentUserId }
+                                        val isMyLastMsg = conv.lastMessageSenderId == currentUserId && conv.lastMessageText.isNotBlank()
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (isPeerTyping) {
+                                                Text(
+                                                    text = "typing...",
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = Color(0xFF34D399),
+                                                    maxLines = 1
+                                                )
+                                            } else {
+                                                if (isMyLastMsg) {
+                                                    val peerOnline = isProfileOnline(peerProfile)
+                                                    Icon(
+                                                        imageVector = if (peerOnline) Icons.Rounded.DoneAll else Icons.Rounded.Done,
+                                                        contentDescription = if (peerOnline) "Delivered" else "Sent",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                }
+                                                Text(
+                                                    text = conv.lastMessageText.ifBlank { "Tap to start chatting" },
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal
+                                                    ),
+                                                    color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column(

@@ -17,7 +17,8 @@ data class LocalAppearancePrefs(
     val translationLanguage: String = "en",
     val stunServerUrl: String = "stun:stun.l.google.com:19302",
     val turnServerUrl: String = "",
-    val webrtcEnabled: Boolean = true
+    val webrtcEnabled: Boolean = true,
+    val backgroundAlertsEnabled: Boolean = true
 )
 
 class PreferencesStore(private val context: Context) {
@@ -29,6 +30,7 @@ class PreferencesStore(private val context: Context) {
         val STUN_URL = stringPreferencesKey("stun_server_url")
         val TURN_URL = stringPreferencesKey("turn_server_url")
         val WEBRTC_ENABLED = booleanPreferencesKey("webrtc_enabled")
+        val BG_ALERTS_ENABLED = booleanPreferencesKey("background_alerts_enabled")
     }
 
     val appearanceFlow: Flow<LocalAppearancePrefs> = context.lumiDataStore.data.map { prefs ->
@@ -39,7 +41,8 @@ class PreferencesStore(private val context: Context) {
             translationLanguage = prefs[Keys.TRANS_LANG] ?: "en",
             stunServerUrl = prefs[Keys.STUN_URL] ?: "stun:stun.l.google.com:19302",
             turnServerUrl = prefs[Keys.TURN_URL] ?: "",
-            webrtcEnabled = prefs[Keys.WEBRTC_ENABLED] ?: true
+            webrtcEnabled = prefs[Keys.WEBRTC_ENABLED] ?: true,
+            backgroundAlertsEnabled = prefs[Keys.BG_ALERTS_ENABLED] ?: true
         )
     }
 
@@ -66,6 +69,12 @@ class PreferencesStore(private val context: Context) {
             prefs[Keys.STUN_URL] = stunServerUrl.trim().ifBlank { "stun:stun.l.google.com:19302" }
             prefs[Keys.TURN_URL] = turnServerUrl.trim()
             prefs[Keys.WEBRTC_ENABLED] = webrtcEnabled
+        }
+    }
+
+    suspend fun saveBackgroundAlerts(enabled: Boolean) {
+        context.lumiDataStore.edit { prefs ->
+            prefs[Keys.BG_ALERTS_ENABLED] = enabled
         }
     }
 }

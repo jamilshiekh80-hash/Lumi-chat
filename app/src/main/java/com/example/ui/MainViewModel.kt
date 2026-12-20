@@ -1,5 +1,7 @@
 package com.example.ui
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppNotification
@@ -7,6 +9,7 @@ import com.example.data.CallRecord
 import com.example.data.CallSignal
 import com.example.data.Conversation
 import com.example.data.FavoriteSticker
+import com.example.data.FileShareHelper
 import com.example.data.FriendRequest
 import com.example.data.LumiRepository
 import com.example.data.Message
@@ -18,9 +21,14 @@ import com.example.data.UiState
 import com.example.data.UserBlock
 import com.example.data.UserSettings
 import com.example.localization.findLanguage
+import com.example.notifications.AppVisibilityTracker
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,7 +59,7 @@ class MainViewModel(
     private val userEmail: String,
     private val userDisplayName: String,
     private val userPhotoUrl: String?,
-    private val repository: LumiRepository,
+    val repository: LumiRepository,
     private val translationRepository: TranslationRepository,
     private val preferencesStore: PreferencesStore
 ) : ViewModel() {
@@ -209,12 +217,37 @@ class MainViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            activeMessages.collect { state ->
+                val convId = _activeConversationId.value
+                if (!convId.isNullOrBlank() && state is UiState.Success) {
+                    val unreadIds = state.data
+                        .filter { it.senderId != currentUserId && currentUserId !in it.readBy }
+                        .map { it.id }
+                    if (unreadIds.isNotEmpty()) {
+                        val sendReceipt = (settings.value as? UiState.Success)?.data?.showReadReceipts ?: true
+                        repository.markMessagesRead(convId, unreadIds, sendReceipt)
+                    }
+                }
+            }
+        }
     }
 
     fun selectConversation(conversationId: String?) {
+        val prev = _activeConversationId.value
+        if (!prev.isNullOrBlank() && prev != conversationId) {
+            viewModelScope.launch { repository.setTypingStatus(prev, false) }
+        }
         _activeConversationId.value = conversationId
+        AppVisibilityTracker.activeConversationId = conversationId
         if (!conversationId.isNullOrBlank()) {
             _unreadConversationIds.update { it - conversationId }
+        }
+    }
+
+    fun setTyping(conversationId: String, isTyping: Boolean) {
+        viewModelScope.launch {
+            repository.setTypingStatus(conversationId, isTyping)
         }
     }
 
@@ -370,6 +403,103 @@ class MainViewModel(
         }
     }
 
+    fun sendAttachmentUri(
+        context: Context,
+        conversation: Conversation,
+        uri: Uri,
+        fileName: String,
+        mimeType: String
+    ) {
+        val senderName = (myProfile.value as? UiState.Success)?.data?.fullName
+            ?.ifBlank { userDisplayName.ifBlank { "Member" } } ?: userDisplayName.ifBlank { "Member" }
+        viewModelScope.launch {
+            _events.tryEmit("Preparing $fileName...")
+            val preparedRes = withContext(Dispatchers.IO) {
+                FileShareHelper.prepareAttachment(context, uri, fileName, mimeType)
+            }
+            val prepared = preparedRes.getOrElse { err ->
+                _events.tryEmit(err.message ?: "Could not read file")
+                return@launch
+            }
+            val attId = "att_${UUID.randomUUID().toString().replace("-", "").take(18)}"
+            _events.tryEmit("Sending ${prepared.fileName}...")
+            val uploadRes = repository.uploadAttachmentChunks(
+                conversation = conversation,
+                attachmentId = attId,
+                fileName = prepared.fileName,
+                mimeType = prepared.mimeType,
+                sizeBytes = prepared.sizeBytes,
+                chunks = prepared.chunksBase64
+            )
+            uploadRes.onFailure { err ->
+                _events.tryEmit(err.message ?: "Failed to upload file")
+                return@launch
+            }
+            val previewText = when {
+                prepared.mimeType.startsWith("image/") -> "Shared photo: ${prepared.fileName}"
+                prepared.mimeType.startsWith("video/") -> "Shared video: ${prepared.fileName}"
+                prepared.mimeType.startsWith("audio/") -> "Shared audio: ${prepared.fileName}"
+                else -> "Shared file: ${prepared.fileName}"
+            }
+            repository.sendMessage(
+                conversation = conversation,
+                senderName = senderName,
+                text = previewText,
+                messageType = "attachment",
+                attachmentId = attId,
+                attachmentName = prepared.fileName,
+                attachmentMime = prepared.mimeType,
+                attachmentSizeBytes = prepared.sizeBytes,
+                attachmentChunkCount = prepared.chunksBase64.size,
+                attachmentPreviewBase64 = prepared.previewBase64
+            ).onSuccess {
+                _events.tryEmit("Sent ${prepared.fileName}!")
+            }.onFailure { _events.tryEmit(it.message ?: "Failed to share file") }
+        }
+    }
+
+    fun openAttachment(
+        context: Context,
+        conversationId: String,
+        message: Message,
+        onImageReady: (File, String, String) -> Unit
+    ) {
+        val attId = message.attachmentId
+        val fileName = message.attachmentName ?: "shared_file"
+        val mime = message.attachmentMime ?: "application/octet-stream"
+        if (attId.isNullOrBlank()) {
+            _events.tryEmit("This older file was shared before real file transfer was enabled.")
+            return
+        }
+        viewModelScope.launch {
+            val cached = withContext(Dispatchers.IO) {
+                FileShareHelper.getCachedAttachmentFile(context, attId, fileName)
+            }
+            val file = cached ?: run {
+                _events.tryEmit("Downloading $fileName...")
+                val chunksRes = repository.downloadAttachmentChunks(conversationId, attId)
+                val chunks = chunksRes.getOrElse { err ->
+                    _events.tryEmit(err.message ?: "Download failed")
+                    return@launch
+                }
+                if (chunks.isEmpty()) {
+                    _events.tryEmit("File data not found.")
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
+                    FileShareHelper.writeChunksToCacheFile(context, attId, fileName, chunks)
+                }
+            }
+            if (mime.startsWith("image/")) {
+                onImageReady(file, fileName, mime)
+            } else {
+                FileShareHelper.openFileWithSystemViewer(context, file, mime).onFailure {
+                    _events.tryEmit("No app found to open this file type.")
+                }
+            }
+        }
+    }
+
     fun sendAttachment(conversation: Conversation, fileName: String, mimeType: String, sizeBytes: Long) {
         val senderName = (myProfile.value as? UiState.Success)?.data?.fullName
             ?.ifBlank { userDisplayName.ifBlank { "Member" } } ?: userDisplayName.ifBlank { "Member" }
@@ -383,7 +513,7 @@ class MainViewModel(
                 attachmentMime = mimeType,
                 attachmentSizeBytes = sizeBytes
             ).onSuccess {
-                _events.tryEmit("File metadata shared in chat")
+                _events.tryEmit("File shared in chat")
             }.onFailure { _events.tryEmit(it.message ?: "Failed to share file") }
         }
     }
@@ -584,6 +714,16 @@ class MainViewModel(
         viewModelScope.launch {
             preferencesStore.saveCallingConfig(stunUrl, turnUrl, enabled)
             _events.tryEmit("Live WebRTC calling setup saved!")
+        }
+    }
+
+    fun setBackgroundAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.saveBackgroundAlerts(enabled)
+            _events.tryEmit(
+                if (enabled) "Background & lockscreen alerts enabled"
+                else "Background alerts turned off"
+            )
         }
     }
 

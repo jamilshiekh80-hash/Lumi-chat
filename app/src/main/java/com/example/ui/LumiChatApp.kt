@@ -1,6 +1,10 @@
 package com.example.ui
 
+import android.Manifest
 import android.media.RingtoneManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -81,6 +85,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.NotificationDeepLink
 import com.example.R
 import com.example.data.Conversation
 import com.example.data.LocalAppearancePrefs
@@ -92,6 +97,8 @@ import com.example.data.UserSettings
 import com.example.data.signOutUser
 import com.example.localization.findLanguage
 import com.example.localization.localizedStrings
+import com.example.notifications.LumiBackgroundSyncService
+import com.example.notifications.LumiNotificationHelper
 import com.example.ui.components.FloatingPopupToast
 import com.example.ui.components.Lumi3DIntroOverlay
 import com.example.ui.screens.ActiveCallSession
@@ -118,7 +125,10 @@ private data class NavTab(
 )
 
 @Composable
-fun LumiChatRoot() {
+fun LumiChatRoot(
+    deepLink: NotificationDeepLink? = null,
+    onDeepLinkConsumed: () -> Unit = {}
+) {
     val context = LocalContext.current
     val prefsStore = remember { PreferencesStore(context) }
     val localPrefs by prefsStore.appearanceFlow.collectAsStateWithLifecycle(
@@ -177,7 +187,9 @@ fun LumiChatRoot() {
                             localPrefs = localPrefs,
                             userEmail = user.email.orEmpty(),
                             userDisplayName = user.displayName.orEmpty(),
-                            userPhotoUrl = user.photoUrl?.toString()
+                            userPhotoUrl = user.photoUrl?.toString(),
+                            deepLink = deepLink,
+                            onDeepLinkConsumed = onDeepLinkConsumed
                         )
                     }
                 }
@@ -201,7 +213,9 @@ private fun AuthenticatedShell(
     localPrefs: LocalAppearancePrefs,
     userEmail: String,
     userDisplayName: String,
-    userPhotoUrl: String?
+    userPhotoUrl: String?,
+    deepLink: NotificationDeepLink?,
+    onDeepLinkConsumed: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -235,6 +249,26 @@ private fun AuthenticatedShell(
     var activeCall by remember { mutableStateOf<ActiveCallSession?>(null) }
     var popupMessage by remember { mutableStateOf<String?>(null) }
     var incomingBannerConv by remember { mutableStateOf<Conversation?>(null) }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !LumiNotificationHelper.hasNotificationPermission(context)
+        ) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(localPrefs.backgroundAlertsEnabled) {
+        if (localPrefs.backgroundAlertsEnabled) {
+            LumiBackgroundSyncService.start(context)
+        } else {
+            LumiBackgroundSyncService.stop(context)
+        }
+    }
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { msg ->
@@ -277,6 +311,33 @@ private fun AuthenticatedShell(
     val conversations = (conversationsState as? UiState.Success)?.data ?: emptyList()
     val activeConversation: Conversation? = conversations.firstOrNull { it.id == activeConversationId }
 
+    LaunchedEffect(deepLink, callSignals) {
+        val link = deepLink ?: return@LaunchedEffect
+        if (!link.conversationId.isNullOrBlank()) {
+            viewModel.selectConversation(link.conversationId)
+            onDeepLinkConsumed()
+        } else if (!link.callSignalId.isNullOrBlank()) {
+            val sig = callSignals.firstOrNull { it.id == link.callSignalId }
+            if (sig != null && sig.status == "ringing") {
+                val photo = profileMap[sig.callerUid]?.takeIf { it.showPhoto }?.photoUrl
+                if (link.autoAcceptCall) {
+                    viewModel.respondToCallSignal(sig, true) {
+                        activeCall = ActiveCallSession(
+                            peerUid = sig.callerUid,
+                            peerName = sig.callerName,
+                            peerColor = sig.callerAvatarColor,
+                            callType = sig.callType,
+                            signalId = sig.id,
+                            isIncoming = true,
+                            peerPhotoUrl = photo
+                        )
+                    }
+                }
+                onDeepLinkConsumed()
+            }
+        }
+    }
+
     fun launchCall(peerUid: String, peerName: String, peerColor: String, callType: String) {
         val photo = profileMap[peerUid]?.takeIf { it.showPhoto }?.photoUrl
         viewModel.startCallSignal(
@@ -310,7 +371,10 @@ private fun AuthenticatedShell(
                         CallSessionScreen(
                             session = session,
                             liveSignal = activeLiveSignal,
+                            repository = viewModel.repository,
+                            currentUserId = viewModel.currentUserId,
                             stunServer = localPrefs.stunServerUrl,
+                            turnServer = localPrefs.turnServerUrl,
                             onEndCall = { duration ->
                                 viewModel.endCallSignal(
                                     signalId = session.signalId,
@@ -372,6 +436,9 @@ private fun AuthenticatedShell(
                             onSendText = { text, replyTo -> viewModel.sendTextMessage(conv, text, replyTo) },
                             onSendSticker = { sticker -> viewModel.sendSticker(conv, sticker) },
                             onSendAttachment = { name, mime, size -> viewModel.sendAttachment(conv, name, mime, size) },
+                            onSendAttachmentUri = { uri, name, mime -> viewModel.sendAttachmentUri(context, conv, uri, name, mime) },
+                            onOpenAttachment = { msg, onImageReady -> viewModel.openAttachment(context, conv.id, msg, onImageReady) },
+                            onTypingChanged = { typing -> viewModel.setTyping(conv.id, typing) },
                             onToggleReaction = { msg, emoji -> viewModel.toggleReaction(conv.id, msg, emoji) },
                             onTogglePin = { msg -> viewModel.togglePinMessage(conv.id, msg) },
                             onToggleStar = { msg -> viewModel.toggleStarMessage(conv.id, msg) },
@@ -538,17 +605,23 @@ private fun AuthenticatedShell(
                                                 profile = (profileState as? UiState.Success)?.data,
                                                 userEmail = userEmail,
                                                 settings = settings,
+                                                backgroundAlertsEnabled = localPrefs.backgroundAlertsEnabled,
                                                 blocks = blocks,
                                                 strings = strings,
                                                 onEditProfile = { editingProfile = true },
                                                 onUpdateSettings = { viewModel.updateSettings(it) },
+                                                onToggleBackgroundAlerts = { enabled ->
+                                                    viewModel.setBackgroundAlertsEnabled(enabled)
+                                                },
                                                 onUnblockUser = { viewModel.unblockUser(it) },
                                                 onDeleteAccountData = {
+                                                    LumiBackgroundSyncService.stop(context)
                                                     viewModel.deleteAccountData {
                                                         signOutUser(credentialManager, scope)
                                                     }
                                                 },
                                                 onSignOut = {
+                                                    LumiBackgroundSyncService.stop(context)
                                                     signOutUser(credentialManager, scope)
                                                 }
                                             )

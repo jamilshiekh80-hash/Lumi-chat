@@ -106,11 +106,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.calling.WebRtcCallEngine
 import com.example.data.CallRecord
 import com.example.data.CallSignal
 import com.example.data.LocalAppearancePrefs
+import com.example.data.LumiRepository
 import com.example.data.PublicProfile
 import com.example.data.UiState
 import com.example.data.UserBlock
@@ -126,6 +130,7 @@ import com.example.ui.components.bouncePressScale
 import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.GlobalThemes
 import kotlinx.coroutines.delay
+import org.webrtc.SurfaceViewRenderer
 import java.util.Locale
 
 data class ActiveCallSession(
@@ -565,13 +570,13 @@ fun IncomingCallPopupDialog(
 fun CallSessionScreen(
     session: ActiveCallSession,
     liveSignal: CallSignal?,
+    repository: LumiRepository,
+    currentUserId: String,
     stunServer: String,
+    turnServer: String = "",
     onEndCall: (durationSeconds: Long) -> Unit
 ) {
     val context = LocalContext.current
-    val audioManager = remember {
-        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    }
 
     var micMuted by remember { mutableStateOf(false) }
     var cameraOff by remember { mutableStateOf(session.callType != "video") }
@@ -583,17 +588,24 @@ fun CallSessionScreen(
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasCam by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
 
     val permLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
         hasMic = grants[Manifest.permission.RECORD_AUDIO] ?: hasMic
+        hasCam = grants[Manifest.permission.CAMERA] ?: hasCam
     }
 
     BackHandler { onEndCall(elapsedSeconds) }
 
     LaunchedEffect(Unit) {
-        if (!hasMic) {
+        if (!hasMic || (session.callType == "video" && !hasCam)) {
             permLauncher.launch(
                 if (session.callType == "video") {
                     arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
@@ -604,34 +616,55 @@ fun CallSessionScreen(
         }
     }
 
-    // Real hardware audio routing
-    DisposableEffect(speakerOn, micMuted) {
-        try {
-            audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
-            @Suppress("DEPRECATION")
-            audioManager?.isSpeakerphoneOn = speakerOn
-            audioManager?.isMicrophoneMute = micMuted
-        } catch (_: Exception) {
-        }
-        onDispose { }
+    // Real two-way WebRTC engine (audio + optional video)
+    val webrtcEngine = remember(session.signalId, hasMic) {
+        if (!session.signalId.isNullOrBlank() && hasMic) {
+            WebRtcCallEngine(
+                context = context,
+                repository = repository,
+                signalId = session.signalId,
+                currentUserId = currentUserId,
+                peerUid = session.peerUid,
+                isCaller = !session.isIncoming,
+                isVideoCall = session.callType == "video" && hasCam,
+                stunServerUrl = stunServer,
+                turnServerUrl = turnServer
+            )
+        } else null
     }
 
-    DisposableEffect(Unit) {
+    val mediaStatus by (webrtcEngine?.mediaState ?: remember {
+        kotlinx.coroutines.flow.MutableStateFlow("Waiting for microphone permission...")
+    }).collectAsStateWithLifecycle()
+    val mediaConnected by (webrtcEngine?.isMediaConnected ?: remember {
+        kotlinx.coroutines.flow.MutableStateFlow(false)
+    }).collectAsStateWithLifecycle()
+
+    DisposableEffect(webrtcEngine) {
+        webrtcEngine?.start(speakerOn)
         onDispose {
-            try {
-                audioManager?.isMicrophoneMute = false
-                audioManager?.mode = AudioManager.MODE_NORMAL
-            } catch (_: Exception) {
-            }
+            webrtcEngine?.release()
         }
+    }
+
+    LaunchedEffect(webrtcEngine, micMuted) {
+        webrtcEngine?.setMicMuted(micMuted)
+    }
+    LaunchedEffect(webrtcEngine, cameraOff) {
+        webrtcEngine?.setCameraOff(cameraOff)
+    }
+    LaunchedEffect(webrtcEngine, speakerOn) {
+        webrtcEngine?.setSpeakerphone(speakerOn)
     }
 
     val signalStatus = liveSignal?.status ?: if (session.signalId != null) "ringing" else "calling"
-    LaunchedEffect(signalStatus) {
+    val isConnected = mediaConnected || signalStatus == "connected"
+
+    LaunchedEffect(signalStatus, isConnected) {
         if (signalStatus == "declined" || signalStatus == "ended") {
-            delay(500)
+            delay(450)
             onEndCall(elapsedSeconds)
-        } else if (signalStatus == "connected") {
+        } else if (isConnected) {
             while (true) {
                 delay(1000)
                 elapsedSeconds += 1
@@ -659,69 +692,131 @@ fun CallSessionScreen(
             .background(
                 Brush.verticalGradient(listOf(Color(0xFF050D22), Color(0xFF0F2550), Color(0xFF060B18)))
             )
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(24.dp)
     ) {
+        // Full-screen remote video feed when on a video call
+        if (session.callType == "video" && webrtcEngine != null) {
+            AndroidView(
+                factory = { ctx ->
+                    SurfaceViewRenderer(ctx).also { webrtcEngine.attachRemoteRenderer(it) }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            // Subtle dark scrim so controls stay crisp
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0x99050D22),
+                                Color.Transparent,
+                                Color(0xCC060B18)
+                            )
+                        )
+                    )
+            )
+        }
+
+        // Local camera PiP preview for video calls
+        if (session.callType == "video" && webrtcEngine != null && !cameraOff && hasCam) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.5.dp, Color(0xFF38BDF8).copy(alpha = 0.7f)),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 18.dp, end = 16.dp)
+                    .width(106.dp)
+                    .height(148.dp)
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        SurfaceViewRenderer(ctx).also { webrtcEngine.attachLocalRenderer(it) }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
         Column(
-            modifier = Modifier.align(Alignment.Center),
+            modifier = Modifier
+                .align(if (session.callType == "video" && mediaConnected) Alignment.TopCenter else Alignment.Center)
+                .statusBarsPadding()
+                .padding(top = if (session.callType == "video" && mediaConnected) 22.dp else 0.dp, start = 24.dp, end = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = Color(0xFF38BDF8).copy(alpha = 0.16f),
-                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.4f))
+                color = if (mediaConnected) Color(0xFF065F46).copy(alpha = 0.65f) else Color(0xFF38BDF8).copy(alpha = 0.16f),
+                border = BorderStroke(
+                    1.dp,
+                    if (mediaConnected) Color(0xFF34D399).copy(alpha = 0.7f) else Color(0xFF38BDF8).copy(alpha = 0.4f)
+                )
             ) {
                 Text(
-                    text = "${if (session.callType == "video") "VIDEO CALL" else "VOICE CALL"} • ${signalStatus.uppercase()}",
+                    text = "${if (session.callType == "video") "VIDEO CALL" else "VOICE CALL"} • ${if (mediaConnected) "LIVE" else signalStatus.uppercase()}",
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFF7DD3FC),
+                    color = if (mediaConnected) Color(0xFFA7F3D0) else Color(0xFF7DD3FC),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                 )
             }
 
-            Spacer(modifier = Modifier.height(34.dp))
+            if (!(session.callType == "video" && mediaConnected)) {
+                Spacer(modifier = Modifier.height(34.dp))
 
-            Box(contentAlignment = Alignment.Center) {
-                Box(
-                    modifier = Modifier
-                        .size(132.dp)
-                        .scale(ring1)
-                        .clip(CircleShape)
-                        .border(2.dp, Color(0xFF38BDF8).copy(alpha = ringAlpha), CircleShape)
-                )
-                Box(
-                    modifier = Modifier
-                        .size(132.dp)
-                        .scale(0.88f + (ring1 - 1f) * 0.65f)
-                        .clip(CircleShape)
-                        .background(Color(0xFF2563EB).copy(alpha = ringAlpha * 0.5f))
-                )
-                AvatarCircle(session.peerName, session.peerColor, size = 122.dp, photoUrl = session.peerPhotoUrl)
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(132.dp)
+                            .scale(ring1)
+                            .clip(CircleShape)
+                            .border(2.dp, Color(0xFF38BDF8).copy(alpha = ringAlpha), CircleShape)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(132.dp)
+                            .scale(0.88f + (ring1 - 1f) * 0.65f)
+                            .clip(CircleShape)
+                            .background(Color(0xFF2563EB).copy(alpha = ringAlpha * 0.5f))
+                    )
+                    AvatarCircle(session.peerName, session.peerColor, size = 122.dp, photoUrl = session.peerPhotoUrl)
+                }
+
+                Spacer(modifier = Modifier.height(22.dp))
+                Text(session.peerName, style = MaterialTheme.typography.displayMedium, color = Color.White)
+            } else {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(session.peerName, style = MaterialTheme.typography.titleLarge, color = Color.White)
             }
 
-            Spacer(modifier = Modifier.height(22.dp))
-            Text(session.peerName, style = MaterialTheme.typography.displayMedium, color = Color.White)
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = when (signalStatus) {
-                    "connected" -> formatDuration(elapsedSeconds)
-                    "declined" -> "Call declined"
-                    "ended" -> "Call ended"
+                text = when {
+                    signalStatus == "declined" -> "Call declined"
+                    signalStatus == "ended" -> "Call ended"
+                    isConnected -> formatDuration(elapsedSeconds)
                     else -> "Ringing..."
                 },
                 style = MaterialTheme.typography.titleMedium,
-                color = if (signalStatus == "connected") Color(0xFF34D399) else Color(0xFF93C5FD)
+                color = if (isConnected) Color(0xFF34D399) else Color(0xFF93C5FD)
             )
-            Spacer(modifier = Modifier.height(20.dp))
-            LiveAudioWaveform(color = Color(0xFF38BDF8), isActive = !micMuted && signalStatus == "connected")
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = if (signalStatus == "declined" || signalStatus == "ended") "" else mediaStatus,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (mediaConnected) Color(0xFF6EE7B7) else Color(0xFFBAE6FD).copy(alpha = 0.85f)
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            LiveAudioWaveform(color = if (mediaConnected) Color(0xFF34D399) else Color(0xFF38BDF8), isActive = !micMuted && isConnected)
         }
 
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(bottom = 24.dp),
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 28.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -801,10 +896,12 @@ fun ProfileSettingsScreen(
     profile: PublicProfile?,
     userEmail: String,
     settings: UserSettings,
+    backgroundAlertsEnabled: Boolean = true,
     blocks: List<UserBlock>,
     strings: LocalizedCopy,
     onEditProfile: () -> Unit,
     onUpdateSettings: (UserSettings) -> Unit,
+    onToggleBackgroundAlerts: (Boolean) -> Unit = {},
     onUnblockUser: (String) -> Unit,
     onDeleteAccountData: () -> Unit,
     onSignOut: () -> Unit
@@ -974,8 +1071,13 @@ fun ProfileSettingsScreen(
                             checked = settings.notificationsEnabled
                         ) { onUpdateSettings(settings.copy(notificationsEnabled = it)) }
                         SettingsToggleRow(
+                            icon = Icons.Rounded.PhoneInTalk,
+                            title = "Background & Lockscreen Alerts",
+                            checked = backgroundAlertsEnabled
+                        ) { onToggleBackgroundAlerts(it) }
+                        SettingsToggleRow(
                             icon = Icons.Rounded.Security,
-                            title = "Show Read Receipts",
+                            title = "Show Read Receipts (Green Ticks)",
                             checked = settings.showReadReceipts
                         ) { onUpdateSettings(settings.copy(showReadReceipts = it)) }
                         SettingsToggleRow(
@@ -1069,14 +1171,15 @@ fun ProfileSettingsScreen(
             text = {
                 Text(
                     "Active now:\n" +
-                        "• Google Sign-In (automatically verifies your Google email — no 6-digit OTP needed)\n" +
-                        "• Real-time Firestore messaging, groups, themes, friends & live call signaling\n" +
-                        "• Gemini AI translation via Firebase AI Logic (App Check)\n" +
-                        "• Hardware Mic/Camera permissions & speaker/mute routing\n\n" +
-                        "Needs external server/hosting:\n" +
-                        "• Custom Email 6-digit OTP delivery (requires a backend mail API like Resend/SendGrid)\n" +
-                        "• Firebase Storage binary media uploads\n" +
-                        "• Peer-to-peer WebRTC media TURN relay & FCM push notifications"
+                        "• Live two-way WebRTC voice & video calling with echo cancellation and ICE signaling\n" +
+                        "• Lockscreen & background alerts for messages and incoming calls via foreground live sync\n" +
+                        "• Single tick (sent), double tick (online/delivered), green double tick (read) & live typing popup\n" +
+                        "• Real file & photo sharing (up to ~3 MB) with previews and tap-to-open\n" +
+                        "• Google Sign-In & Gemini AI message translation\n\n" +
+                        "Optional external server upgrades:\n" +
+                        "• TURN relay server (if calls are blocked on strict mobile carrier NAT)\n" +
+                        "• Firebase Cloud Messaging (FCM) server for wake-ups after Android force-stops the app\n" +
+                        "• Firebase Storage for very large files & videos (> 3 MB)"
                 )
             },
             confirmButton = { Button(onClick = { showHelpDialog = false }) { Text("Done") } }

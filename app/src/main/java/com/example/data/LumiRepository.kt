@@ -387,6 +387,7 @@ class LumiRepository(private val db: FirebaseFirestore) {
                         "pinnedBy" to emptyList<String>(),
                         "mutedBy" to emptyList<String>(),
                         "archivedBy" to emptyList<String>(),
+                        "typingUids" to emptyList<String>(),
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -430,6 +431,7 @@ class LumiRepository(private val db: FirebaseFirestore) {
                     "pinnedBy" to emptyList<String>(),
                     "mutedBy" to emptyList<String>(),
                     "archivedBy" to emptyList<String>(),
+                    "typingUids" to emptyList<String>(),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -541,15 +543,87 @@ class LumiRepository(private val db: FirebaseFirestore) {
         )
     }
 
+    suspend fun setTypingStatus(conversationId: String, isTyping: Boolean): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        return try {
+            val op = if (isTyping) FieldValue.arrayUnion(uid) else FieldValue.arrayRemove(uid)
+            db.collection("conversations").document(conversationId).update(
+                mapOf(
+                    "typingUids" to op,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markMessagesDelivered(conversationId: String, messageIds: List<String>): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        if (messageIds.isEmpty()) return Result.success(Unit)
+        return try {
+            val batch = db.batch()
+            val col = db.collection("conversations").document(conversationId).collection("messages")
+            messageIds.distinct().take(40).forEach { msgId ->
+                batch.update(
+                    col.document(msgId),
+                    mapOf(
+                        "deliveredTo" to FieldValue.arrayUnion(uid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markMessagesRead(
+        conversationId: String,
+        messageIds: List<String>,
+        sendReadReceipt: Boolean
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        if (messageIds.isEmpty()) return Result.success(Unit)
+        return try {
+            val batch = db.batch()
+            val col = db.collection("conversations").document(conversationId).collection("messages")
+            messageIds.distinct().take(40).forEach { msgId ->
+                val updates = buildMap<String, Any> {
+                    put("deliveredTo", FieldValue.arrayUnion(uid))
+                    if (sendReadReceipt) put("readBy", FieldValue.arrayUnion(uid))
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                batch.update(col.document(msgId), updates)
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun sendMessage(
         conversation: Conversation,
         senderName: String,
         text: String,
         messageType: String = "text",
         sticker: StickerItem? = null,
+        attachmentId: String? = null,
         attachmentName: String? = null,
         attachmentMime: String? = null,
         attachmentSizeBytes: Long? = null,
+        attachmentChunkCount: Int? = null,
+        attachmentPreviewBase64: String? = null,
         replyTo: Message? = null
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
@@ -557,6 +631,7 @@ class LumiRepository(private val db: FirebaseFirestore) {
         return try {
             val msgId = "m_${UUID.randomUUID().toString().replace("-", "").take(20)}"
             val cleanText = text.trim().take(2000)
+            val members = (conversation.memberUids + uid).distinct().take(50)
             val payload = buildMap<String, Any> {
                 put("senderId", uid)
                 put("senderName", senderName.ifBlank { "Member" }.take(80))
@@ -567,10 +642,17 @@ class LumiRepository(private val db: FirebaseFirestore) {
                     put("stickerEmoji", sticker.emoji.take(16))
                     put("stickerLabel", sticker.label.take(64))
                 }
+                if (!attachmentId.isNullOrBlank()) put("attachmentId", attachmentId.take(128))
                 if (!attachmentName.isNullOrBlank()) put("attachmentName", attachmentName.take(200))
                 if (!attachmentMime.isNullOrBlank()) put("attachmentMime", attachmentMime.take(120))
                 if (attachmentSizeBytes != null && attachmentSizeBytes >= 0L) {
                     put("attachmentSizeBytes", attachmentSizeBytes.coerceAtMost(Int.MAX_VALUE.toLong()))
+                }
+                if (attachmentChunkCount != null && attachmentChunkCount in 1..8) {
+                    put("attachmentChunkCount", attachmentChunkCount)
+                }
+                if (!attachmentPreviewBase64.isNullOrBlank() && attachmentPreviewBase64.length <= 80000) {
+                    put("attachmentPreviewBase64", attachmentPreviewBase64)
                 }
                 if (replyTo != null) {
                     put("replyToId", replyTo.id.take(128))
@@ -580,9 +662,11 @@ class LumiRepository(private val db: FirebaseFirestore) {
                 put("reactionEntries", emptyList<String>())
                 put("pinned", false)
                 put("starredBy", emptyList<String>())
+                put("deliveredTo", listOf(uid))
+                put("readBy", listOf(uid))
                 put("edited", false)
                 put("deleted", false)
-                put("memberUids", (conversation.memberUids + uid).distinct().take(50))
+                put("memberUids", members)
                 put("createdAt", FieldValue.serverTimestamp())
                 put("updatedAt", FieldValue.serverTimestamp())
             }
@@ -592,7 +676,17 @@ class LumiRepository(private val db: FirebaseFirestore) {
 
             val preview = when (messageType) {
                 "sticker" -> "${sticker?.emoji.orEmpty()} ${sticker?.label ?: "Sticker"}"
-                "attachment" -> "📎 ${attachmentName ?: "File"}"
+                "attachment" -> {
+                    val mime = attachmentMime.orEmpty()
+                    val label = when {
+                        mime.startsWith("image/") -> "📷 ${attachmentName ?: "Photo"}"
+                        mime.startsWith("video/") -> "🎬 ${attachmentName ?: "Video"}"
+                        mime.startsWith("audio/") -> "🎵 ${attachmentName ?: "Audio"}"
+                        mime == "application/pdf" -> "📄 ${attachmentName ?: "PDF"}"
+                        else -> "📎 ${attachmentName ?: "File"}"
+                    }
+                    label
+                }
                 "voice" -> "🎤 Voice note"
                 else -> cleanText
             }.take(500)
@@ -610,6 +704,71 @@ class LumiRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun uploadAttachmentChunks(
+        conversation: Conversation,
+        attachmentId: String,
+        fileName: String,
+        mimeType: String,
+        sizeBytes: Long,
+        chunks: List<String>
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "conversations/${conversation.id}/attachments"
+        return try {
+            require(chunks.isNotEmpty() && chunks.size <= 8) { "File exceeds relay limit." }
+            val members = (conversation.memberUids + uid).distinct().take(50)
+            val col = db.collection("conversations").document(conversation.id).collection("attachments")
+            chunks.forEachIndexed { idx, base64 ->
+                require(base64.length <= 750_000) { "Chunk too large." }
+                val chunkDocId = "${attachmentId}_c$idx"
+                col.document(chunkDocId).set(
+                    mapOf(
+                        "attachmentId" to attachmentId.take(128),
+                        "chunkIndex" to idx,
+                        "totalChunks" to chunks.size,
+                        "dataBase64" to base64,
+                        "fileName" to fileName.ifBlank { "shared_file" }.take(200),
+                        "mimeType" to mimeType.ifBlank { "application/octet-stream" }.take(120),
+                        "sizeBytes" to sizeBytes.coerceIn(0L, Int.MAX_VALUE.toLong()),
+                        "senderId" to uid,
+                        "memberUids" to members,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun downloadAttachmentChunks(
+        conversationId: String,
+        attachmentId: String
+    ): Result<List<AttachmentChunk>> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "conversations/$conversationId/attachments"
+        return try {
+            val snap = db.collection("conversations").document(conversationId)
+                .collection("attachments")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            val chunks = snap.toObjects(AttachmentChunk::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .filter { it.attachmentId == attachmentId }
+                .sortedBy { it.chunkIndex }
+            Result.success(chunks)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
             Result.failure(e)
         }
     }
@@ -939,7 +1098,7 @@ class LumiRepository(private val db: FirebaseFirestore) {
                 "callType" to if (callType == "video") "video" else "audio",
                 "status" to "ringing",
                 "stunServer" to stunServer.trim().ifBlank { "stun:stun.l.google.com:19302" }.take(256),
-                "sdpOffer" to "lumichat-webrtc-offer-ready",
+                "sdpOffer" to "",
                 "sdpAnswer" to "",
                 "participantUids" to listOf(uid, safeCallee),
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -964,7 +1123,7 @@ class LumiRepository(private val db: FirebaseFirestore) {
             requireUserId()
             val updateMap = buildMap<String, Any> {
                 put("status", status)
-                if (sdpAnswer != null) put("sdpAnswer", sdpAnswer.take(8000))
+                if (sdpAnswer != null) put("sdpAnswer", sdpAnswer.take(24000))
                 put("updatedAt", FieldValue.serverTimestamp())
             }
             db.collection("call_signals").document(signalId).update(updateMap).await()
@@ -975,6 +1134,100 @@ class LumiRepository(private val db: FirebaseFirestore) {
             handleFirestoreError(e, OperationType.UPDATE, "call_signals/$signalId")
             Result.failure(e)
         }
+    }
+
+    suspend fun updateCallSdpOffer(signalId: String, sdpOffer: String): Result<Unit> {
+        return try {
+            requireUserId()
+            db.collection("call_signals").document(signalId).update(
+                mapOf(
+                    "sdpOffer" to sdpOffer.take(24000),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "call_signals/$signalId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateCallSdpAnswer(signalId: String, sdpAnswer: String): Result<Unit> {
+        return try {
+            requireUserId()
+            db.collection("call_signals").document(signalId).update(
+                mapOf(
+                    "sdpAnswer" to sdpAnswer.take(24000),
+                    "status" to "connected",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "call_signals/$signalId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addIceCandidate(
+        signalId: String,
+        peerUid: String,
+        sdpMid: String,
+        sdpMLineIndex: Int,
+        candidate: String
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        return try {
+            val id = "ice_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            db.collection("call_signals").document(signalId)
+                .collection("ice_candidates").document(id)
+                .set(
+                    mapOf(
+                        "senderUid" to uid,
+                        "sdpMid" to sdpMid.take(64),
+                        "sdpMLineIndex" to sdpMLineIndex.coerceIn(0, 16),
+                        "candidate" to candidate.take(2000),
+                        "participantUids" to listOf(uid, peerUid),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun observeIceCandidates(signalId: String): Flow<List<IceCandidateDoc>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("call_signals").document(signalId)
+                .collection("ice_candidates")
+                .whereArrayContains("participantUids", uid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(IceCandidateDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .logFirestoreErrors(OperationType.LIST, "call_signals/$signalId/ice_candidates", uid)
+        )
+    }
+
+    fun observeCallSignal(signalId: String): Flow<CallSignal?> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("call_signals").document(signalId)
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) snap.toObject(CallSignal::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    else null
+                }
+                .logFirestoreErrors(OperationType.GET, "call_signals/$signalId", uid)
+        )
     }
 
     fun observeNotifications(): Flow<List<AppNotification>> = flow {

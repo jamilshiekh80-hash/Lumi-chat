@@ -452,3 +452,193 @@ test("Two-user live call signaling create, list, accept, and end", async () => {
     })
   );
 });
+
+test("Typing status, delivery/read ticks, and chunked attachment relay enforce membership", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const ts = pastDate();
+
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc("conv_live").set({
+      creatorId: ALICE_UID,
+      conversationType: "direct",
+      title: "Alice & Bob",
+      description: "",
+      avatarColor: "#3B82F6",
+      memberUids: [ALICE_UID, BOB_UID],
+      adminUids: [ALICE_UID, BOB_UID],
+      typingUids: [],
+      lastMessageText: "",
+      lastMessageSenderId: "",
+      lastMessageAt: ts,
+      themeId: "ocean_blue",
+      pinnedBy: [],
+      mutedBy: [],
+      archivedBy: [],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Typing status update allowed for Bob, denied for Charlie
+  await assertSucceeds(
+    bobDb.collection("conversations").doc("conv_live").update({
+      typingUids: [BOB_UID],
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    charlieDb.collection("conversations").doc("conv_live").update({
+      typingUids: [CHARLIE_UID],
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Alice sends a message with chunked attachment metadata
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc("conv_live").collection("messages").doc("msg_file").set({
+      senderId: ALICE_UID,
+      senderName: "Alice Khan",
+      text: "Check out this PDF",
+      messageType: "attachment",
+      attachmentId: "att_123",
+      attachmentName: "notes.pdf",
+      attachmentMime: "application/pdf",
+      attachmentSizeBytes: 1024,
+      attachmentChunkCount: 1,
+      attachmentPreviewBase64: "",
+      deliveredTo: [ALICE_UID],
+      readBy: [ALICE_UID],
+      reactionEntries: [],
+      pinned: false,
+      starredBy: [],
+      edited: false,
+      deleted: false,
+      memberUids: [ALICE_UID, BOB_UID],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Bob marks message delivered & read; Charlie denied
+  await assertSucceeds(
+    bobDb.collection("conversations").doc("conv_live").collection("messages").doc("msg_file").update({
+      deliveredTo: [ALICE_UID, BOB_UID],
+      readBy: [ALICE_UID, BOB_UID],
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    charlieDb.collection("conversations").doc("conv_live").collection("messages").doc("msg_file").update({
+      deliveredTo: [CHARLIE_UID],
+      readBy: [CHARLIE_UID],
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Attachment chunk upload/get/list allowed for members, denied for outsider
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc("conv_live").collection("attachments").doc("att_123_0").set({
+      attachmentId: "att_123",
+      chunkIndex: 0,
+      totalChunks: 1,
+      dataBase64: "JVBERi0xLjQK",
+      fileName: "notes.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 1024,
+      senderId: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("conversations").doc("conv_live").collection("attachments").doc("att_123_0").get()
+  );
+  await assertSucceeds(
+    bobDb.collection("conversations").doc("conv_live").collection("attachments")
+      .where("memberUids", "array-contains", BOB_UID)
+      .where("attachmentId", "==", "att_123")
+      .get()
+  );
+  await assertFails(
+    charlieDb.collection("conversations").doc("conv_live").collection("attachments").doc("att_123_0").get()
+  );
+});
+
+test("WebRTC 24KB SDP exchange and trickle ICE candidates enforce caller/callee isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const ts = pastDate();
+
+  const largeOffer = "v=0\r\n" + "a=candidate:".padEnd(12000, "x");
+  const largeAnswer = "v=0\r\n" + "a=candidate:".padEnd(12000, "y");
+
+  await assertSucceeds(
+    aliceDb.collection("call_signals").doc("sig_rtc").set({
+      callerUid: ALICE_UID,
+      callerName: "Alice Khan",
+      callerAvatarColor: "#3B82F6",
+      calleeUid: BOB_UID,
+      calleeName: "Bob Sato",
+      calleeAvatarColor: "#10B981",
+      callType: "video",
+      status: "ringing",
+      stunServer: "stun:stun.l.google.com:19302",
+      sdpOffer: "",
+      sdpAnswer: "",
+      participantUids: [ALICE_UID, BOB_UID],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice writes full WebRTC SDP offer (> 8KB, < 24KB)
+  await assertSucceeds(
+    aliceDb.collection("call_signals").doc("sig_rtc").update({
+      sdpOffer: largeOffer,
+      updatedAt: pastDate(600),
+    })
+  );
+
+  // Bob writes full WebRTC SDP answer
+  await assertSucceeds(
+    bobDb.collection("call_signals").doc("sig_rtc").update({
+      status: "connected",
+      sdpAnswer: largeAnswer,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Trickle ICE candidates from both sides
+  await assertSucceeds(
+    aliceDb.collection("call_signals").doc("sig_rtc").collection("ice_candidates").doc("ice_a_1").set({
+      senderUid: ALICE_UID,
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+      candidate: "candidate:1 1 UDP 2122252543 192.0.2.1 54400 typ host",
+      participantUids: [ALICE_UID, BOB_UID],
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("call_signals").doc("sig_rtc").collection("ice_candidates")
+      .where("participantUids", "array-contains", BOB_UID)
+      .get()
+  );
+  await assertFails(
+    charlieDb.collection("call_signals").doc("sig_rtc").collection("ice_candidates").doc("ice_a_1").get()
+  );
+  await assertFails(
+    charlieDb.collection("call_signals").doc("sig_rtc").collection("ice_candidates").doc("ice_c_1").set({
+      senderUid: CHARLIE_UID,
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+      candidate: "candidate:evil",
+      participantUids: [CHARLIE_UID],
+      createdAt: ts,
+    })
+  );
+});
+

@@ -98,8 +98,34 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.graphics.BitmapFactory
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Done
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.VideoFile
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.Conversation
 import com.example.data.FavoriteSticker
+import com.example.data.FileShareHelper
 import com.example.data.Message
 import com.example.data.PublicProfile
 import com.example.data.StickerCatalog
@@ -119,6 +145,12 @@ import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.ChatThemeSpec
 import com.example.ui.theme.ChatThemes
 import com.example.ui.theme.findChatTheme
+import kotlinx.coroutines.delay
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -136,6 +168,9 @@ fun ChatDetailScreen(
     onSendText: (text: String, replyTo: Message?) -> Unit,
     onSendSticker: (StickerItem) -> Unit,
     onSendAttachment: (fileName: String, mimeType: String, sizeBytes: Long) -> Unit,
+    onSendAttachmentUri: (uri: Uri, fileName: String, mimeType: String) -> Unit = { _, _, _ -> },
+    onOpenAttachment: (Message, (File, String, String) -> Unit) -> Unit = { _, _ -> },
+    onTypingChanged: (Boolean) -> Unit = {},
     onToggleReaction: (Message, String) -> Unit,
     onTogglePin: (Message) -> Unit,
     onToggleStar: (Message) -> Unit,
@@ -172,8 +207,37 @@ fun ChatDetailScreen(
     var burstEmoji by remember { mutableStateOf<String?>(null) }
     var burstKey by remember { mutableIntStateOf(0) }
 
+    var previewImage by remember { mutableStateOf<Triple<File, String, String>?>(null) }
+    var openingAttachmentId by remember { mutableStateOf<String?>(null) }
+
+    val peerIsOnline = isProfileOnline(peerProfile)
+    val typingPeers = remember(conversation.typingUids, currentUserId, profileMap) {
+        conversation.typingUids
+            .filter { it != currentUserId }
+            .mapNotNull { uid -> profileMap[uid] }
+    }
+    val typingFallbackName = remember(conversation.typingUids, currentUserId, profileMap, headerTitle) {
+        val otherUid = conversation.typingUids.firstOrNull { it != currentUserId }
+        if (otherUid == null) "" else profileMap[otherUid]?.fullName?.ifBlank { headerTitle } ?: headerTitle
+    }
+
     val listState = rememberLazyListState()
     val messages = (messagesState as? UiState.Success)?.data ?: emptyList()
+
+    // Debounced live typing indicator
+    LaunchedEffect(inputText) {
+        if (inputText.isNotBlank()) {
+            onTypingChanged(true)
+            delay(3000)
+            onTypingChanged(false)
+        } else {
+            onTypingChanged(false)
+        }
+    }
+
+    androidx.compose.runtime.DisposableEffect(conversation.id) {
+        onDispose { onTypingChanged(false) }
+    }
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -186,9 +250,9 @@ fun ChatDetailScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            val (name, size) = queryUriMetadata(context, uri, "photo.jpg")
+            val (name, _) = queryUriMetadata(context, uri, "photo.jpg")
             val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
-            onSendAttachment(name, mime, size)
+            onSendAttachmentUri(uri, name, mime)
         }
     }
 
@@ -197,14 +261,15 @@ fun ChatDetailScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            val (name, size) = queryUriMetadata(context, uri, "document.pdf")
+            val (name, _) = queryUriMetadata(context, uri, "document.pdf")
             val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-            onSendAttachment(name, mime, size)
+            onSendAttachmentUri(uri, name, mime)
         }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
         ChatWallpaperBackground(theme = chatTheme, modifier = Modifier.fillMaxSize())
+        AmbientChatOrbs(accent = chatTheme.accent, secondary = chatTheme.outgoingEnd)
 
         Column(
             modifier = Modifier
@@ -349,24 +414,91 @@ fun ChatDetailScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(messages, key = { it.id }) { msg ->
-                                MessageBubbleRow(
-                                    message = msg,
-                                    isMine = msg.senderId == currentUserId,
-                                    isGroup = conversation.conversationType == "group",
-                                    chatTheme = chatTheme,
-                                    strings = strings,
-                                    translationState = translations[msg.id],
-                                    currentUserId = currentUserId,
-                                    onLongPress = { selectedMessage = msg },
-                                    onTranslateClick = { onTranslateMessage(msg) },
-                                    onReactionClick = { emoji ->
-                                        burstEmoji = emoji
-                                        burstKey += 1
-                                        onToggleReaction(msg, emoji)
+                            items(messages.size, key = { messages[it].id }) { index ->
+                                val msg = messages[index]
+                                val prevMsg = messages.getOrNull(index - 1)
+                                val showDateChip = shouldShowDateDivider(prevMsg?.createdAt?.toDate(), msg.createdAt?.toDate())
+                                Column {
+                                    if (showDateChip) {
+                                        DateDividerPill(
+                                            label = formatDateDivider(msg.createdAt?.toDate()),
+                                            chatTheme = chatTheme
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
                                     }
-                                )
+                                    MessageBubbleRow(
+                                        message = msg,
+                                        isMine = msg.senderId == currentUserId,
+                                        isGroup = conversation.conversationType == "group",
+                                        peerUid = peerUid,
+                                        peerOnline = peerIsOnline,
+                                        isOpeningFile = openingAttachmentId == msg.id,
+                                        chatTheme = chatTheme,
+                                        strings = strings,
+                                        translationState = translations[msg.id],
+                                        currentUserId = currentUserId,
+                                        onLongPress = { selectedMessage = msg },
+                                        onTranslateClick = { onTranslateMessage(msg) },
+                                        onOpenFile = {
+                                            openingAttachmentId = msg.id
+                                            onOpenAttachment(msg) { file, name, mime ->
+                                                openingAttachmentId = null
+                                                previewImage = Triple(file, name, mime)
+                                            }
+                                            // Clear spinner shortly for system-opened non-image files
+                                            if (msg.attachmentMime?.startsWith("image/") != true) {
+                                                openingAttachmentId = null
+                                            }
+                                        },
+                                        onReactionClick = { emoji ->
+                                            burstEmoji = emoji
+                                            burstKey += 1
+                                            onToggleReaction(msg, emoji)
+                                        }
+                                    )
+                                }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Animated Mini Floating Typing Popup Pill
+            AnimatedVisibility(
+                visible = typingFallbackName.isNotBlank(),
+                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = chatTheme.headerBg.copy(alpha = 0.94f),
+                        border = BorderStroke(1.dp, chatTheme.accent.copy(alpha = 0.45f)),
+                        shadowElevation = 6.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val typer = typingPeers.firstOrNull()
+                            AvatarCircle(
+                                name = typingFallbackName,
+                                colorHex = typer?.avatarColor ?: headerColor,
+                                size = 22.dp,
+                                photoUrl = typer?.takeIf { it.showPhoto }?.photoUrl
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "$typingFallbackName is typing",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = chatTheme.headerText
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            TypingDotsIndicator(color = Color(0xFF34D399))
                         }
                     }
                 }
@@ -694,23 +826,77 @@ fun ChatDetailScreen(
     if (showAttachmentSheet) {
         ModalBottomSheet(onDismissRequest = { showAttachmentSheet = false }) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                Text("Share Media or File", style = MaterialTheme.typography.titleLarge)
+                Text("Share Photo or Any File", style = MaterialTheme.typography.titleLarge)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Uses Android's zero-permission Photo & Document pickers. File details sync in chat; binary cloud storage requires Firebase Storage setup.",
+                    "Photos show an instant preview in chat and open full screen. Documents, PDFs, audio & files (up to ~3 MB) download and open directly on the other person's device.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(12.dp))
-                MessageActionItem(Icons.Rounded.Image, "Photo or Video (Gallery)") {
+                MessageActionItem(Icons.Rounded.Image, "Photo or Image (Gallery)") {
                     showAttachmentSheet = false
-                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }
-                MessageActionItem(Icons.Rounded.InsertDriveFile, "Document / Audio / File") {
+                MessageActionItem(Icons.Rounded.InsertDriveFile, "PDF / Document / Audio / Video / File") {
                     showAttachmentSheet = false
                     docPicker.launch(arrayOf("*/*"))
                 }
                 Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // Full-screen in-app Image Preview Dialog
+    previewImage?.let { (file, name, mime) ->
+        val bmp = remember(file.absolutePath) { BitmapFactory.decodeFile(file.absolutePath) }
+        Dialog(
+            onDismissRequest = { previewImage = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xF0050914))
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().padding(16.dp)
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { previewImage = null }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
+                    }
+                    Text(
+                        text = name,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = {
+                            FileShareHelper.openFileWithSystemViewer(context, file, mime).onFailure {
+                                onCopyFeedback("No external viewer found")
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Rounded.OpenInNew, contentDescription = "Open externally", tint = Color(0xFF38BDF8))
+                    }
+                }
             }
         }
     }
@@ -761,12 +947,16 @@ private fun MessageBubbleRow(
     message: Message,
     isMine: Boolean,
     isGroup: Boolean,
+    peerUid: String?,
+    peerOnline: Boolean,
+    isOpeningFile: Boolean,
     chatTheme: ChatThemeSpec,
     strings: LocalizedCopy,
     translationState: TranslationUiState?,
     currentUserId: String,
     onLongPress: () -> Unit,
     onTranslateClick: () -> Unit,
+    onOpenFile: () -> Unit,
     onReactionClick: (String) -> Unit
 ) {
     val groupedReactions = remember(message.reactionEntries) {
@@ -817,22 +1007,28 @@ private fun MessageBubbleRow(
 
             Box(
                 modifier = Modifier
-                    .widthIn(max = 290.dp)
+                    .widthIn(max = 294.dp)
                     .clip(bubbleShape)
                     .then(
                         if (isMine) {
-                            Modifier.background(
-                                Brush.linearGradient(listOf(chatTheme.outgoingStart, chatTheme.outgoingEnd))
-                            )
+                            Modifier
+                                .background(
+                                    Brush.linearGradient(listOf(chatTheme.outgoingStart, chatTheme.outgoingEnd))
+                                )
+                                .border(0.8.dp, Color.White.copy(alpha = 0.22f), bubbleShape)
                         } else {
-                            Modifier.background(chatTheme.incomingBg)
+                            Modifier
+                                .background(chatTheme.incomingBg.copy(alpha = 0.96f))
+                                .border(0.8.dp, chatTheme.accent.copy(alpha = 0.16f), bubbleShape)
                         }
                     )
                     .combinedClickable(
-                        onClick = {},
+                        onClick = {
+                            if (message.messageType == "attachment" && !message.deleted) onOpenFile()
+                        },
                         onLongClick = onLongPress
                     )
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .padding(horizontal = 13.dp, vertical = 9.dp)
             ) {
                 Column {
                     // Reply reference
@@ -861,31 +1057,125 @@ private fun MessageBubbleRow(
                     }
 
                     if (message.messageType == "attachment" && !message.deleted) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Rounded.InsertDriveFile,
-                                contentDescription = null,
-                                tint = if (isMine) chatTheme.outgoingText else chatTheme.accent,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = message.attachmentName ?: "Shared file",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isMine) chatTheme.outgoingText else chatTheme.incomingText
+                        val mime = message.attachmentMime.orEmpty()
+                        val fileName = message.attachmentName ?: "Shared file"
+                        val sizeText = formatFileSize(message.attachmentSizeBytes)
+                        val previewBmp = remember(message.attachmentPreviewBase64) {
+                            FileShareHelper.decodePreviewBitmap(message.attachmentPreviewBase64)
+                        }
+
+                        if (mime.startsWith("image/") && previewBmp != null) {
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(min = 180.dp, max = 256.dp)
+                                    .height(176.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onOpenFile() }
+                            ) {
+                                Image(
+                                    bitmap = previewBmp.asImageBitmap(),
+                                    contentDescription = fileName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
                                 )
-                                val meta = listOfNotNull(
-                                    message.attachmentMime?.takeIf { it.isNotBlank() },
-                                    formatFileSize(message.attachmentSizeBytes).takeIf { it.isNotBlank() }
-                                ).joinToString(" • ")
-                                if (meta.isNotBlank()) {
+                                Surface(
+                                    color = Color(0xB8050914),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(6.dp)
+                                ) {
                                     Text(
-                                        text = meta,
+                                        text = if (isOpeningFile) "Opening..." else "PHOTO • ${sizeText.ifBlank { "Tap to view" }}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = (if (isMine) chatTheme.outgoingText else chatTheme.incomingText).copy(alpha = 0.72f)
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(5.dp))
+                            Text(
+                                text = fileName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = (if (isMine) chatTheme.outgoingText else chatTheme.incomingText).copy(alpha = 0.9f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            val (typeLabel, typeColor, typeIcon) = remember(mime, fileName) {
+                                when {
+                                    mime == "application/pdf" || fileName.endsWith(".pdf", true) ->
+                                        Triple("PDF", Color(0xFFEF4444), Icons.Rounded.PictureAsPdf)
+                                    mime.startsWith("audio/") ->
+                                        Triple("AUDIO", Color(0xFFA855F7), Icons.Rounded.AudioFile)
+                                    mime.startsWith("video/") ->
+                                        Triple("VIDEO", Color(0xFF06B6D4), Icons.Rounded.VideoFile)
+                                    mime.contains("zip") || fileName.endsWith(".zip", true) || fileName.endsWith(".rar", true) ->
+                                        Triple("ZIP", Color(0xFFF59E0B), Icons.Rounded.FolderZip)
+                                    mime.startsWith("image/") ->
+                                        Triple("IMAGE", Color(0xFF10B981), Icons.Rounded.Image)
+                                    mime.startsWith("text/") || fileName.endsWith(".doc", true) || fileName.endsWith(".docx", true) ->
+                                        Triple("DOC", Color(0xFF3B82F6), Icons.Rounded.Description)
+                                    else ->
+                                        Triple("FILE", Color(0xFF14B8A6), Icons.Rounded.InsertDriveFile)
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = (if (isMine) Color.Black else chatTheme.accent).copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenFile() }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(typeColor.copy(alpha = 0.22f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isOpeningFile) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                strokeWidth = 2.dp,
+                                                color = typeColor
+                                            )
+                                        } else {
+                                            Icon(
+                                                typeIcon,
+                                                contentDescription = typeLabel,
+                                                tint = typeColor,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = fileName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isMine) chatTheme.outgoingText else chatTheme.incomingText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val meta = listOfNotNull(
+                                            typeLabel,
+                                            sizeText.takeIf { it.isNotBlank() },
+                                            if (message.attachmentId.isNullOrBlank()) "Legacy link" else "Tap to open"
+                                        ).joinToString(" • ")
+                                        Text(
+                                            text = meta,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = (if (isMine) chatTheme.outgoingText else chatTheme.incomingText).copy(alpha = 0.78f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -957,6 +1247,29 @@ private fun MessageBubbleRow(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = (if (isMine) chatTheme.outgoingText else chatTheme.accent).copy(alpha = 0.92f),
                                 modifier = Modifier.clickable { onTranslateClick() }
+                            )
+                        }
+                        // Single tick (sent), Double tick (peer online / delivered), Green double tick (read)
+                        if (isMine && !message.deleted) {
+                            val isRead = if (isGroup) {
+                                message.readBy.any { it != currentUserId }
+                            } else {
+                                peerUid != null && peerUid in message.readBy
+                            }
+                            val isDelivered = isRead || peerOnline || if (isGroup) {
+                                message.deliveredTo.any { it != currentUserId }
+                            } else {
+                                peerUid != null && peerUid in message.deliveredTo
+                            }
+                            Icon(
+                                imageVector = if (isDelivered) Icons.Rounded.DoneAll else Icons.Rounded.Done,
+                                contentDescription = when {
+                                    isRead -> "Read"
+                                    isDelivered -> "Delivered"
+                                    else -> "Sent"
+                                },
+                                tint = if (isRead) Color(0xFF34D399) else chatTheme.outgoingText.copy(alpha = 0.78f),
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                     }
@@ -1143,4 +1456,103 @@ private fun queryUriMetadata(
     } catch (_: Exception) {
     }
     return name to size
+}
+
+@Composable
+private fun AmbientChatOrbs(accent: Color, secondary: Color) {
+    val transition = rememberInfiniteTransition(label = "chatOrbs")
+    val drift by transition.animateFloat(
+        initialValue = -14f,
+        targetValue = 18f,
+        animationSpec = infiniteRepeatable(tween(4200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "orbDrift"
+    )
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .size(180.dp)
+                .align(Alignment.TopEnd)
+                .offset(x = 40.dp, y = (70f + drift).dp)
+                .clip(CircleShape)
+                .background(Brush.radialGradient(listOf(accent.copy(alpha = 0.14f), Color.Transparent)))
+        )
+        Box(
+            modifier = Modifier
+                .size(220.dp)
+                .align(Alignment.BottomStart)
+                .offset(x = (-60).dp, y = (-80f - drift).dp)
+                .clip(CircleShape)
+                .background(Brush.radialGradient(listOf(secondary.copy(alpha = 0.12f), Color.Transparent)))
+        )
+    }
+}
+
+@Composable
+private fun TypingDotsIndicator(color: Color) {
+    val inf = rememberInfiniteTransition(label = "typingDots")
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        listOf(0, 140, 280).forEachIndexed { idx, delayMs ->
+            val offsetY by inf.animateFloat(
+                initialValue = 0f,
+                targetValue = -4.5f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(420, delayMillis = delayMs, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "dot_$idx"
+            )
+            Box(
+                modifier = Modifier
+                    .offset(y = offsetY.dp)
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(color)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DateDividerPill(label: String, chatTheme: ChatThemeSpec) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = chatTheme.headerBg.copy(alpha = 0.72f),
+            border = BorderStroke(0.5.dp, chatTheme.accent.copy(alpha = 0.25f))
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = chatTheme.headerText.copy(alpha = 0.85f),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
+private fun shouldShowDateDivider(prev: Date?, current: Date?): Boolean {
+    if (current == null) return false
+    if (prev == null) return true
+    val c1 = Calendar.getInstance().apply { time = prev }
+    val c2 = Calendar.getInstance().apply { time = current }
+    return c1.get(Calendar.YEAR) != c2.get(Calendar.YEAR) ||
+        c1.get(Calendar.DAY_OF_YEAR) != c2.get(Calendar.DAY_OF_YEAR)
+}
+
+private fun formatDateDivider(date: Date?): String {
+    if (date == null) return "Today"
+    val now = Calendar.getInstance()
+    val target = Calendar.getInstance().apply { time = date }
+    return when {
+        now.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
+            now.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR) -> "Today"
+        now.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
+            now.get(Calendar.DAY_OF_YEAR) - target.get(Calendar.DAY_OF_YEAR) == 1 -> "Yesterday"
+        else -> SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(date)
+    }
 }

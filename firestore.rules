@@ -100,6 +100,7 @@ service cloud.firestore {
              isBoundedStringList(data.pinnedBy, 50) &&
              isBoundedStringList(data.mutedBy, 50) &&
              isBoundedStringList(data.archivedBy, 50) &&
+             (!('typingUids' in data) || isBoundedStringList(data.typingUids, 50)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -112,20 +113,38 @@ service cloud.firestore {
              (!('stickerId' in data) || (data.stickerId is string && data.stickerId.size() <= 64)) &&
              (!('stickerEmoji' in data) || (data.stickerEmoji is string && data.stickerEmoji.size() <= 16)) &&
              (!('stickerLabel' in data) || (data.stickerLabel is string && data.stickerLabel.size() <= 64)) &&
+             (!('attachmentId' in data) || (data.attachmentId is string && data.attachmentId.size() <= 128)) &&
              (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 200)) &&
              (!('attachmentMime' in data) || (data.attachmentMime is string && data.attachmentMime.size() <= 120)) &&
              (!('attachmentSizeBytes' in data) || (data.attachmentSizeBytes is int && data.attachmentSizeBytes >= 0 && data.attachmentSizeBytes <= 2147483647)) &&
+             (!('attachmentChunkCount' in data) || (data.attachmentChunkCount is int && data.attachmentChunkCount >= 1 && data.attachmentChunkCount <= 8)) &&
+             (!('attachmentPreviewBase64' in data) || (data.attachmentPreviewBase64 is string && data.attachmentPreviewBase64.size() <= 80000)) &&
              (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128)) &&
              (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 300)) &&
              (!('replyToSenderName' in data) || (data.replyToSenderName is string && data.replyToSenderName.size() <= 80)) &&
              isBoundedStringList(data.reactionEntries, 100) &&
              data.pinned is bool &&
              isBoundedStringList(data.starredBy, 50) &&
+             (!('deliveredTo' in data) || isBoundedStringList(data.deliveredTo, 50)) &&
+             (!('readBy' in data) || isBoundedStringList(data.readBy, 50)) &&
              data.edited is bool &&
              data.deleted is bool &&
              data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 50 && data.memberUids[0] is string &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAttachmentChunk(data) {
+      return data.attachmentId is string && data.attachmentId.size() >= 1 && data.attachmentId.size() <= 128 &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 8 &&
+             data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 8 &&
+             data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 750000 &&
+             data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
+             data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
+             data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 2147483647 &&
+             data.senderId is string && data.senderId == request.auth.uid &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 50 && data.memberUids[0] is string &&
+             isValidTimestamp(data.createdAt);
     }
 
     function isValidFriendRequest(data) {
@@ -172,13 +191,23 @@ service cloud.firestore {
              data.callType in ['audio', 'video'] &&
              data.status in ['ringing', 'connected', 'declined', 'ended'] &&
              data.stunServer is string && data.stunServer.size() <= 256 &&
-             data.sdpOffer is string && data.sdpOffer.size() <= 8000 &&
-             data.sdpAnswer is string && data.sdpAnswer.size() <= 8000 &&
+             data.sdpOffer is string && data.sdpOffer.size() <= 24000 &&
+             data.sdpAnswer is string && data.sdpAnswer.size() <= 24000 &&
              data.participantUids is list && data.participantUids.size() == 2 &&
              data.callerUid in data.participantUids &&
              data.calleeUid in data.participantUids &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidIceCandidate(data) {
+      return data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.sdpMid is string && data.sdpMid.size() <= 64 &&
+             data.sdpMLineIndex is int && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 16 &&
+             data.candidate is string && data.candidate.size() >= 1 && data.candidate.size() <= 2000 &&
+             data.participantUids is list && data.participantUids.size() == 2 &&
+             request.auth.uid in data.participantUids &&
+             isValidTimestamp(data.createdAt);
     }
 
     function isValidNotification(data) {
@@ -316,7 +345,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
       allow create: if isSignedIn() && isValidId(conversationId) &&
                        incoming().keys().hasAll(['creatorId', 'conversationType', 'title', 'description', 'avatarColor', 'memberUids', 'adminUids', 'lastMessageText', 'lastMessageSenderId', 'lastMessageAt', 'themeId', 'pinnedBy', 'mutedBy', 'archivedBy', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['creatorId', 'conversationType', 'title', 'description', 'avatarColor', 'memberUids', 'adminUids', 'lastMessageText', 'lastMessageSenderId', 'lastMessageAt', 'themeId', 'pinnedBy', 'mutedBy', 'archivedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['creatorId', 'conversationType', 'title', 'description', 'avatarColor', 'memberUids', 'adminUids', 'lastMessageText', 'lastMessageSenderId', 'lastMessageAt', 'themeId', 'pinnedBy', 'mutedBy', 'archivedBy', 'typingUids', 'createdAt', 'updatedAt']) &&
                        isValidConversation(incoming()) &&
                        incoming().creatorId == request.auth.uid &&
                        request.auth.uid in incoming().memberUids &&
@@ -333,6 +362,8 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['themeId', 'updatedAt']) ||
                          // Action: update pin/mute/archive flags
                          incoming().diff(existing()).affectedKeys().hasOnly(['pinnedBy', 'mutedBy', 'archivedBy', 'updatedAt']) ||
+                         // Action: live typing indicator
+                         incoming().diff(existing()).affectedKeys().hasOnly(['typingUids', 'updatedAt']) ||
                          // Action: group admin metadata update
                          (request.auth.uid in existing().adminUids && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'avatarColor', 'memberUids', 'adminUids', 'updatedAt'])) ||
                          // Action: member leaves group
@@ -346,7 +377,7 @@ service cloud.firestore {
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
         allow create: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) &&
                          incoming().keys().hasAll(['senderId', 'senderName', 'text', 'messageType', 'reactionEntries', 'pinned', 'starredBy', 'edited', 'deleted', 'memberUids', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['senderId', 'senderName', 'text', 'messageType', 'stickerId', 'stickerEmoji', 'stickerLabel', 'attachmentName', 'attachmentMime', 'attachmentSizeBytes', 'replyToId', 'replyToText', 'replyToSenderName', 'reactionEntries', 'pinned', 'starredBy', 'edited', 'deleted', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['senderId', 'senderName', 'text', 'messageType', 'stickerId', 'stickerEmoji', 'stickerLabel', 'attachmentId', 'attachmentName', 'attachmentMime', 'attachmentSizeBytes', 'attachmentChunkCount', 'attachmentPreviewBase64', 'replyToId', 'replyToText', 'replyToSenderName', 'reactionEntries', 'pinned', 'starredBy', 'deliveredTo', 'readBy', 'edited', 'deleted', 'memberUids', 'createdAt', 'updatedAt']) &&
                          isValidMessage(incoming()) &&
                          incoming().senderId == request.auth.uid &&
                          request.auth.uid in incoming().memberUids &&
@@ -360,9 +391,24 @@ service cloud.firestore {
                            // Action: sender edits or soft-deletes own message
                            (existing().senderId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'deleted', 'updatedAt'])) ||
                            // Action: any member reacts, pins, or stars message
-                           incoming().diff(existing()).affectedKeys().hasOnly(['reactionEntries', 'pinned', 'starredBy', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['reactionEntries', 'pinned', 'starredBy', 'updatedAt']) ||
+                           // Action: any member records delivery or read receipt
+                           incoming().diff(existing()).affectedKeys().hasOnly(['deliveredTo', 'readBy', 'updatedAt'])
                          );
         allow delete: if isSignedIn() && isValidId(messageId) && existing().senderId == request.auth.uid;
+      }
+
+      // Real shared file & image chunks (openable on any device without Firebase Storage)
+      match /attachments/{chunkId} {
+        allow get: if isSignedIn() && isValidId(chunkId) && (resource == null || request.auth.uid in resource.data.memberUids);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow create: if isSignedIn() && isValidId(conversationId) && isValidId(chunkId) &&
+                         incoming().keys().hasAll(['attachmentId', 'chunkIndex', 'totalChunks', 'dataBase64', 'fileName', 'mimeType', 'sizeBytes', 'senderId', 'memberUids', 'createdAt']) &&
+                         incoming().keys().hasOnly(['attachmentId', 'chunkIndex', 'totalChunks', 'dataBase64', 'fileName', 'mimeType', 'sizeBytes', 'senderId', 'memberUids', 'createdAt']) &&
+                         isValidAttachmentChunk(incoming()) &&
+                         request.auth.uid in incoming().memberUids &&
+                         request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.memberUids;
+        allow delete: if isSignedIn() && isValidId(chunkId) && existing().senderId == request.auth.uid;
       }
     }
 
@@ -420,6 +466,18 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'sdpOffer', 'sdpAnswer', 'updatedAt']);
       allow delete: if isSignedIn() && isValidId(signalId) && request.auth.uid in existing().participantUids;
+
+      // WebRTC trickle ICE candidates for two-way live audio/video connectivity
+      match /ice_candidates/{candidateId} {
+        allow get: if isSignedIn() && isValidId(candidateId) && (resource == null || request.auth.uid in resource.data.participantUids);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+        allow create: if isSignedIn() && isValidId(signalId) && isValidId(candidateId) &&
+                         incoming().keys().hasAll(['senderUid', 'sdpMid', 'sdpMLineIndex', 'candidate', 'participantUids', 'createdAt']) &&
+                         incoming().keys().hasOnly(['senderUid', 'sdpMid', 'sdpMLineIndex', 'candidate', 'participantUids', 'createdAt']) &&
+                         isValidIceCandidate(incoming()) &&
+                         request.auth.uid in get(/databases/$(database)/documents/call_signals/$(signalId)).data.participantUids;
+        allow delete: if isSignedIn() && isValidId(candidateId) && request.auth.uid in existing().participantUids;
+      }
     }
   }
 }
