@@ -399,3 +399,56 @@ test("Existence checks on non-existent DMs, friend requests, and call signals su
   );
   await assertFails(charlieDb.collection("friend_requests").doc("fr_alice_bob_new").get());
 });
+
+test("Two-user live call signaling create, list, accept, and end", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const ts = pastDate();
+
+  // Alice starts a call to Bob
+  await assertSucceeds(
+    aliceDb.collection("call_signals").doc("sig_ab_1").set({
+      callerUid: ALICE_UID,
+      callerName: "Alice Khan",
+      callerAvatarColor: "#3B82F6",
+      calleeUid: BOB_UID,
+      calleeName: "Bob Sato",
+      calleeAvatarColor: "#10B981",
+      callType: "audio",
+      status: "ringing",
+      stunServer: "stun:stun.l.google.com:19302",
+      sdpOffer: "lumichat-webrtc-offer-ready",
+      sdpAnswer: "",
+      participantUids: [ALICE_UID, BOB_UID],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Bob receives the ringing signal via array-contains query
+  const bobSignals = await assertSucceeds(
+    bobDb.collection("call_signals").where("participantUids", "array-contains", BOB_UID).get()
+  );
+  if (bobSignals.size !== 1) throw new Error("Expected Bob to see 1 call signal");
+
+  // Charlie cannot read Bob's call signal
+  await assertFails(charlieDb.collection("call_signals").doc("sig_ab_1").get());
+
+  // Bob accepts the call
+  await assertSucceeds(
+    bobDb.collection("call_signals").doc("sig_ab_1").update({
+      status: "connected",
+      sdpAnswer: "lumichat-webrtc-answer-accepted",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Alice ends the call
+  await assertSucceeds(
+    aliceDb.collection("call_signals").doc("sig_ab_1").update({
+      status: "ended",
+      updatedAt: pastDate(200),
+    })
+  );
+});

@@ -105,6 +105,7 @@ import com.example.data.PublicProfile
 import com.example.data.StickerCatalog
 import com.example.data.StickerItem
 import com.example.data.UiState
+import com.example.data.isProfileOnline
 import com.example.localization.LocalizedCopy
 import com.example.localization.findLanguage
 import com.example.ui.TranslationUiState
@@ -239,8 +240,9 @@ fun ChatDetailScreen(
                             name = headerTitle,
                             colorHex = headerColor,
                             size = 40.dp,
+                            photoUrl = if (peerProfile?.showPhoto == true) peerProfile.photoUrl else null,
                             showOnline = conversation.conversationType == "direct" && peerProfile?.showOnlineStatus == true,
-                            online = peerProfile?.online == true
+                            online = isProfileOnline(peerProfile)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
@@ -255,7 +257,7 @@ fun ChatDetailScreen(
                                 text = if (conversation.conversationType == "group") {
                                     "${conversation.memberUids.size} members • ${chatTheme.name}"
                                 } else {
-                                    "${if (peerProfile?.online == true) strings.online else strings.offline} • ${chatTheme.name}"
+                                    "${if (isProfileOnline(peerProfile)) strings.online else strings.offline} • ${chatTheme.name}"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = chatTheme.headerText.copy(alpha = 0.72f),

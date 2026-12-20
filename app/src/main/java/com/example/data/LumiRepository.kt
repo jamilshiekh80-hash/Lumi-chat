@@ -17,6 +17,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
+fun isProfileOnline(profile: PublicProfile?): Boolean {
+    if (profile == null || !profile.online) return false
+    val lastSeenMs = profile.lastSeen?.toDate()?.time ?: return true
+    val ageMs = System.currentTimeMillis() - lastSeenMs
+    return ageMs <= 180_000L
+}
+
 class LumiRepository(private val db: FirebaseFirestore) {
     private val auth = Firebase.auth
 

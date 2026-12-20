@@ -30,9 +30,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -120,6 +122,7 @@ class MainViewModel(
                     .filterIsInstance<FirebaseFirestoreException>()
                     .firstOrNull()
                 if (fsError == null && error is CancellationException) throw error
+                _events.tryEmit(fsError?.message ?: error.message ?: "Call signaling error")
                 emit(emptyList())
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -161,14 +164,58 @@ class MainViewModel(
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
 
+    private val _unreadConversationIds = MutableStateFlow<Set<String>>(emptySet())
+    val unreadConversationIds: StateFlow<Set<String>> = _unreadConversationIds.asStateFlow()
+
+    private val _incomingMessageBanner = MutableSharedFlow<Conversation>(extraBufferCapacity = 8)
+    val incomingMessageBanner: SharedFlow<Conversation> = _incomingMessageBanner.asSharedFlow()
+
+    private val seenLastMessageMs = mutableMapOf<String, Long>()
+    private var hasSeededSeenMessages = false
+
     init {
         viewModelScope.launch {
             repository.ensureAccountInitialized(userEmail, userDisplayName, userPhotoUrl)
+            // Keep online timestamp fresh while app is open
+            while (true) {
+                delay(60_000L)
+                repository.setOnlineStatus(true)
+            }
+        }
+        viewModelScope.launch {
+            conversations.collect { state ->
+                if (state is UiState.Success) {
+                    val list = state.data
+                    if (!hasSeededSeenMessages) {
+                        list.forEach { conv ->
+                            seenLastMessageMs[conv.id] = conv.lastMessageAt?.toDate()?.time ?: 0L
+                        }
+                        hasSeededSeenMessages = true
+                    } else {
+                        list.forEach { conv ->
+                            val ts = conv.lastMessageAt?.toDate()?.time ?: 0L
+                            val prev = seenLastMessageMs[conv.id]
+                            if ((prev == null || ts > prev) &&
+                                conv.lastMessageSenderId.isNotBlank() &&
+                                conv.lastMessageSenderId != currentUserId &&
+                                _activeConversationId.value != conv.id
+                            ) {
+                                _unreadConversationIds.update { it + conv.id }
+                                _incomingMessageBanner.tryEmit(conv)
+                            }
+                            seenLastMessageMs[conv.id] = ts
+                        }
+                    }
+                }
+            }
         }
     }
 
     fun selectConversation(conversationId: String?) {
         _activeConversationId.value = conversationId
+        if (!conversationId.isNullOrBlank()) {
+            _unreadConversationIds.update { it - conversationId }
+        }
     }
 
     fun emitMessage(msg: String) {

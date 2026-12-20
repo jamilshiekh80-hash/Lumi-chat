@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.media.RingtoneManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -10,16 +11,25 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -31,6 +41,8 @@ import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +51,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -54,11 +67,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -206,6 +223,8 @@ private fun AuthenticatedShell(
     val translations by viewModel.translations.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
 
+    val unreadConversationIds by viewModel.unreadConversationIds.collectAsStateWithLifecycle()
+
     val settings = (settingsState as? UiState.Success)?.data ?: UserSettings(userId = viewModel.currentUserId)
     val langOption = findLanguage(settings.appLanguage)
     val strings = localizedStrings(settings.appLanguage)
@@ -215,6 +234,7 @@ private fun AuthenticatedShell(
     var editingProfile by remember { mutableStateOf(false) }
     var activeCall by remember { mutableStateOf<ActiveCallSession?>(null) }
     var popupMessage by remember { mutableStateOf<String?>(null) }
+    var incomingBannerConv by remember { mutableStateOf<Conversation?>(null) }
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { msg ->
@@ -222,16 +242,43 @@ private fun AuthenticatedShell(
         }
     }
 
+    LaunchedEffect(viewModel, settings.soundEnabled) {
+        viewModel.incomingMessageBanner.collect { conv ->
+            incomingBannerConv = conv
+            if (settings.soundEnabled) {
+                try {
+                    val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                    RingtoneManager.getRingtone(context, uri)?.play()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(incomingBannerConv) {
+        if (incomingBannerConv != null) {
+            delay(3800)
+            incomingBannerConv = null
+        }
+    }
+
+    val nowMs = System.currentTimeMillis()
     val incomingSignal = callSignals.firstOrNull {
-        it.calleeUid == viewModel.currentUserId && it.status == "ringing" && activeCall == null
+        val ageMs = nowMs - (it.createdAt?.toDate()?.time ?: nowMs)
+        it.calleeUid == viewModel.currentUserId &&
+            it.status == "ringing" &&
+            ageMs <= 90_000L &&
+            activeCall == null
     }
     val activeLiveSignal = activeCall?.signalId?.let { id -> callSignals.firstOrNull { it.id == id } }
 
     val publicProfiles = (publicProfilesState as? UiState.Success)?.data ?: emptyList()
+    val profileMap = remember(publicProfiles) { publicProfiles.associateBy { it.userId } }
     val conversations = (conversationsState as? UiState.Success)?.data ?: emptyList()
     val activeConversation: Conversation? = conversations.firstOrNull { it.id == activeConversationId }
 
     fun launchCall(peerUid: String, peerName: String, peerColor: String, callType: String) {
+        val photo = profileMap[peerUid]?.takeIf { it.showPhoto }?.photoUrl
         viewModel.startCallSignal(
             peerUid = peerUid,
             peerName = peerName,
@@ -245,7 +292,8 @@ private fun AuthenticatedShell(
                 peerColor = peerColor,
                 callType = callType,
                 signalId = signalId,
-                isIncoming = false
+                isIncoming = false,
+                peerPhotoUrl = photo
             )
         }
     }
@@ -363,11 +411,19 @@ private fun AuthenticatedShell(
                                                     selected = selected,
                                                     onClick = { selectedTab = idx },
                                                     icon = {
-                                                        Icon(
-                                                            if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                            contentDescription = tab.label,
-                                                            modifier = Modifier.scale(if (selected) 1.12f else 1f)
-                                                        )
+                                                        BadgedBox(
+                                                            badge = {
+                                                                if (idx == 0 && unreadConversationIds.isNotEmpty()) {
+                                                                    Badge { Text("${unreadConversationIds.size}") }
+                                                                }
+                                                            }
+                                                        ) {
+                                                            Icon(
+                                                                if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                                contentDescription = tab.label,
+                                                                modifier = Modifier.scale(if (selected) 1.12f else 1f)
+                                                            )
+                                                        }
                                                     },
                                                     label = { Text(tab.label, maxLines = 1) }
                                                 )
@@ -390,10 +446,18 @@ private fun AuthenticatedShell(
                                                     selected = selected,
                                                     onClick = { selectedTab = idx },
                                                     icon = {
-                                                        Icon(
-                                                            if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                            contentDescription = tab.label
-                                                        )
+                                                        BadgedBox(
+                                                            badge = {
+                                                                if (idx == 0 && unreadConversationIds.isNotEmpty()) {
+                                                                    Badge { Text("${unreadConversationIds.size}") }
+                                                                }
+                                                            }
+                                                        ) {
+                                                            Icon(
+                                                                if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                                contentDescription = tab.label
+                                                            )
+                                                        }
                                                     },
                                                     label = { Text(tab.label) }
                                                 )
@@ -421,6 +485,7 @@ private fun AuthenticatedShell(
                                                 publicProfiles = publicProfiles,
                                                 chatThemes = chatThemes,
                                                 notifications = notifications,
+                                                unreadConversationIds = unreadConversationIds,
                                                 onOpenConversation = { viewModel.selectConversation(it.id) },
                                                 onStartDirectChat = { peer -> viewModel.openDirectChat(peer) {} },
                                                 onCreateGroup = { title, desc, members, color, themeId ->
@@ -500,6 +565,7 @@ private fun AuthenticatedShell(
                     IncomingCallPopupDialog(
                         signal = signal,
                         onAccept = {
+                            val photo = profileMap[signal.callerUid]?.takeIf { it.showPhoto }?.photoUrl
                             viewModel.respondToCallSignal(signal, true) {
                                 activeCall = ActiveCallSession(
                                     peerUid = signal.callerUid,
@@ -507,7 +573,8 @@ private fun AuthenticatedShell(
                                     peerColor = signal.callerAvatarColor,
                                     callType = signal.callType,
                                     signalId = signal.id,
-                                    isIncoming = true
+                                    isIncoming = true,
+                                    peerPhotoUrl = photo
                                 )
                             }
                         },
@@ -515,6 +582,72 @@ private fun AuthenticatedShell(
                             viewModel.respondToCallSignal(signal, false)
                         }
                     )
+                }
+
+                // Live Clickable Incoming Message Banner
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    AnimatedVisibility(
+                        visible = incomingBannerConv != null && activeCall == null,
+                        enter = slideInVertically(initialOffsetY = { -it * 2 }) + fadeIn(),
+                        exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut()
+                    ) {
+                        incomingBannerConv?.let { conv ->
+                            val sender = profileMap[conv.lastMessageSenderId]
+                            val senderName = sender?.fullName ?: conv.title
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = Color(0xFF0E1B36).copy(alpha = 0.96f),
+                                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.65f)),
+                                shadowElevation = 14.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        incomingBannerConv = null
+                                        viewModel.selectConversation(conv.id)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    com.example.ui.components.AvatarCircle(
+                                        name = senderName,
+                                        colorHex = sender?.avatarColor ?: conv.avatarColor,
+                                        size = 40.dp,
+                                        photoUrl = sender?.takeIf { it.showPhoto }?.photoUrl
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = senderName,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = conv.lastMessageText.ifBlank { "New message" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFFBAE6FD),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = "Reply",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = Color(0xFF38BDF8)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Animated Floating Popup Toast

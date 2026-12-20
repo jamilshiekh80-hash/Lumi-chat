@@ -4,6 +4,11 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.media.RingtoneManager
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -129,7 +134,8 @@ data class ActiveCallSession(
     val peerColor: String,
     val callType: String,
     val signalId: String? = null,
-    val isIncoming: Boolean = false
+    val isIncoming: Boolean = false,
+    val peerPhotoUrl: String? = null
 )
 
 @Composable
@@ -445,6 +451,40 @@ fun IncomingCallPopupDialog(
     onAccept: () -> Unit,
     onDecline: () -> Unit
 ) {
+    val context = LocalContext.current
+    DisposableEffect(signal.id) {
+        val ringtone = try {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            RingtoneManager.getRingtone(context, uri)?.also { it.play() }
+        } catch (_: Exception) {
+            null
+        }
+        val vibrator = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+        } catch (_: Exception) {
+            null
+        }
+        try {
+            val pattern = longArrayOf(0, 600, 600)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator?.vibrate(pattern, 0)
+            }
+        } catch (_: Exception) {
+        }
+        onDispose {
+            try { ringtone?.stop() } catch (_: Exception) {}
+            try { vibrator?.cancel() } catch (_: Exception) {}
+        }
+    }
+
     val pulseTransition = rememberInfiniteTransition(label = "incomingRing")
     val ringScale by pulseTransition.animateFloat(
         initialValue = 0.94f,
@@ -586,12 +626,12 @@ fun CallSessionScreen(
         }
     }
 
-    val signalStatus = liveSignal?.status ?: if (session.signalId != null) "ringing" else "connected"
+    val signalStatus = liveSignal?.status ?: if (session.signalId != null) "ringing" else "calling"
     LaunchedEffect(signalStatus) {
         if (signalStatus == "declined" || signalStatus == "ended") {
-            delay(650)
+            delay(500)
             onEndCall(elapsedSeconds)
-        } else {
+        } else if (signalStatus == "connected") {
             while (true) {
                 delay(1000)
                 elapsedSeconds += 1
@@ -657,34 +697,24 @@ fun CallSessionScreen(
                         .clip(CircleShape)
                         .background(Color(0xFF2563EB).copy(alpha = ringAlpha * 0.5f))
                 )
-                AvatarCircle(session.peerName, session.peerColor, size = 122.dp)
+                AvatarCircle(session.peerName, session.peerColor, size = 122.dp, photoUrl = session.peerPhotoUrl)
             }
 
             Spacer(modifier = Modifier.height(22.dp))
             Text(session.peerName, style = MaterialTheme.typography.displayMedium, color = Color.White)
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = formatDuration(elapsedSeconds),
+                text = when (signalStatus) {
+                    "connected" -> formatDuration(elapsedSeconds)
+                    "declined" -> "Call declined"
+                    "ended" -> "Call ended"
+                    else -> "Ringing..."
+                },
                 style = MaterialTheme.typography.titleMedium,
-                color = Color(0xFF93C5FD)
+                color = if (signalStatus == "connected") Color(0xFF34D399) else Color(0xFF93C5FD)
             )
-            Spacer(modifier = Modifier.height(16.dp))
-            LiveAudioWaveform(color = Color(0xFF38BDF8), isActive = !micMuted)
-            Spacer(modifier = Modifier.height(18.dp))
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color.White.copy(alpha = 0.08f),
-                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f)),
-                modifier = Modifier.padding(horizontal = 10.dp)
-            ) {
-                Text(
-                    text = "Live Firestore signaling active • STUN: ${stunServer.take(36)}\nAudio mute & speaker routing are live on device. P2P media streaming needs a WebRTC media/TURN server.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFCBD5E1),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(14.dp)
-                )
-            }
+            Spacer(modifier = Modifier.height(20.dp))
+            LiveAudioWaveform(color = Color(0xFF38BDF8), isActive = !micMuted && signalStatus == "connected")
         }
 
         Row(

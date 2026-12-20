@@ -74,6 +74,7 @@ import com.example.data.AppNotification
 import com.example.data.Conversation
 import com.example.data.PublicProfile
 import com.example.data.UiState
+import com.example.data.isProfileOnline
 import com.example.localization.LocalizedCopy
 import com.example.ui.components.AnimatedEntranceItem
 import com.example.ui.components.AvatarCircle
@@ -94,6 +95,7 @@ fun ChatsScreen(
     publicProfiles: List<PublicProfile>,
     chatThemes: Map<String, String>,
     notifications: List<AppNotification>,
+    unreadConversationIds: Set<String> = emptySet(),
     onOpenConversation: (Conversation) -> Unit,
     onStartDirectChat: (PublicProfile) -> Unit,
     onCreateGroup: (title: String, description: String, memberUids: List<String>, color: String, themeId: String) -> Unit,
@@ -270,16 +272,19 @@ fun ChatsScreen(
                             val avatarColor = peerProfile?.avatarColor ?: conv.avatarColor
                             val isPinned = currentUserId in conv.pinnedBy
                             val isMuted = currentUserId in conv.mutedBy
+                            val isUnread = conv.id in unreadConversationIds
                             val activeTheme = findChatTheme(chatThemes[conv.id] ?: conv.themeId)
 
                             AnimatedEntranceItem(index = idx) {
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                tonalElevation = 1.dp,
-                                border = if (isPinned) BorderStroke(
-                                    1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                                ) else null,
+                                color = if (isUnread) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f) else MaterialTheme.colorScheme.surface,
+                                tonalElevation = if (isUnread) 3.dp else 1.dp,
+                                border = when {
+                                    isUnread -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
+                                    isPinned -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                                    else -> null
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .bouncePressScale(0.97f)
@@ -300,14 +305,16 @@ fun ChatsScreen(
                                         size = 52.dp,
                                         photoUrl = if (peerProfile?.showPhoto == true) peerProfile.photoUrl else null,
                                         showOnline = conv.conversationType == "direct" && peerProfile?.showOnlineStatus == true,
-                                        online = peerProfile?.online == true
+                                        online = isProfileOnline(peerProfile)
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 text = displayTitle,
-                                                style = MaterialTheme.typography.titleMedium,
+                                                style = MaterialTheme.typography.titleMedium.copy(
+                                                    fontWeight = if (isUnread) FontWeight.Bold else FontWeight.SemiBold
+                                                ),
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -331,8 +338,10 @@ fun ChatsScreen(
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(
                                             text = conv.lastMessageText.ifBlank { "Tap to start chatting" },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal
+                                            ),
+                                            color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -344,13 +353,28 @@ fun ChatsScreen(
                                     ) {
                                         Text(
                                             text = formatTimestamp(conv.lastMessageAt ?: conv.updatedAt),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (isUnread) FontWeight.Bold else FontWeight.Normal
+                                            ),
+                                            color = if (isUnread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Row(
                                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
+                                            if (isUnread) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = MaterialTheme.colorScheme.primary
+                                                ) {
+                                                    Text(
+                                                        text = "NEW",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = MaterialTheme.colorScheme.onPrimary,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
                                             Box(
                                                 modifier = Modifier
                                                     .size(10.dp)

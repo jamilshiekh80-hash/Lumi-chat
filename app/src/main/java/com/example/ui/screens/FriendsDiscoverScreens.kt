@@ -69,6 +69,7 @@ import com.example.data.GlobalCountries
 import com.example.data.PublicProfile
 import com.example.data.UiState
 import com.example.data.UserBlock
+import com.example.data.isProfileOnline
 import com.example.localization.LocalizedCopy
 import com.example.localization.findLanguage
 import com.example.ui.components.AnimatedEntranceItem
@@ -206,7 +207,7 @@ fun FriendsScreen(
                                             colorHex = peerProfile.avatarColor,
                                             size = 48.dp,
                                             showOnline = peerProfile.showOnlineStatus,
-                                            online = peerProfile.online
+                                            online = isProfileOnline(peerProfile)
                                         )
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
@@ -435,7 +436,7 @@ fun DiscoverScreen(
                                         size = 54.dp,
                                         photoUrl = if (person.showPhoto) person.photoUrl else null,
                                         showOnline = person.showOnlineStatus,
-                                        online = person.online
+                                        online = isProfileOnline(person)
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
@@ -520,7 +521,7 @@ fun DiscoverScreen(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                AvatarCircle(person.fullName, person.avatarColor, size = 76.dp, showOnline = person.showOnlineStatus, online = person.online)
+                AvatarCircle(person.fullName, person.avatarColor, size = 76.dp, showOnline = person.showOnlineStatus, online = isProfileOnline(person))
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(person.fullName, style = MaterialTheme.typography.headlineMedium)
                 Text("@${person.username}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
