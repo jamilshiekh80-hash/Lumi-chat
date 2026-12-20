@@ -312,7 +312,7 @@ service cloud.firestore {
 
     // --- 4. Conversations (Direct & Group) ---
     match /conversations/{conversationId} {
-      allow get: if isSignedIn() && isValidId(conversationId) && request.auth.uid in existing().memberUids;
+      allow get: if isSignedIn() && isValidId(conversationId) && (resource == null || request.auth.uid in resource.data.memberUids);
       allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
       allow create: if isSignedIn() && isValidId(conversationId) &&
                        incoming().keys().hasAll(['creatorId', 'conversationType', 'title', 'description', 'avatarColor', 'memberUids', 'adminUids', 'lastMessageText', 'lastMessageSenderId', 'lastMessageAt', 'themeId', 'pinnedBy', 'mutedBy', 'archivedBy', 'createdAt', 'updatedAt']) &&
@@ -342,7 +342,7 @@ service cloud.firestore {
 
       // Messages subcollection (denormalized memberUids avoids get() in list queries)
       match /messages/{messageId} {
-        allow get: if isSignedIn() && isValidId(messageId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(messageId) && (resource == null || request.auth.uid in resource.data.memberUids);
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
         allow create: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) &&
                          incoming().keys().hasAll(['senderId', 'senderName', 'text', 'messageType', 'reactionEntries', 'pinned', 'starredBy', 'edited', 'deleted', 'memberUids', 'createdAt', 'updatedAt']) &&
@@ -368,7 +368,7 @@ service cloud.firestore {
 
     // --- 5. Friend Requests ---
     match /friend_requests/{requestId} {
-      allow get: if isSignedIn() && isValidId(requestId) && request.auth.uid in existing().participantUids;
+      allow get: if isSignedIn() && isValidId(requestId) && (resource == null || request.auth.uid in resource.data.participantUids);
       allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
       allow create: if isSignedIn() && isValidId(requestId) &&
                        incoming().keys().hasAll(['fromUid', 'fromName', 'fromUsername', 'fromAvatarColor', 'toUid', 'toName', 'toUsername', 'status', 'participantUids', 'createdAt', 'updatedAt']) &&
@@ -392,7 +392,7 @@ service cloud.firestore {
 
     // --- 6. Safety Reports ---
     match /reports/{reportId} {
-      allow get: if isSignedIn() && isValidId(reportId) && existing().reporterUid == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(reportId) && (resource == null || resource.data.reporterUid == request.auth.uid);
       allow list: if isSignedIn() && resource.data.reporterUid == request.auth.uid;
       allow create: if isSignedIn() && isValidId(reportId) &&
                        incoming().keys().hasAll(['reporterUid', 'reportedUid', 'reason', 'details', 'createdAt']) &&
@@ -402,7 +402,7 @@ service cloud.firestore {
 
     // --- 7. Live WebRTC Call Signaling ---
     match /call_signals/{signalId} {
-      allow get: if isSignedIn() && isValidId(signalId) && request.auth.uid in existing().participantUids;
+      allow get: if isSignedIn() && isValidId(signalId) && (resource == null || request.auth.uid in resource.data.participantUids);
       allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
       allow create: if isSignedIn() && isValidId(signalId) &&
                        incoming().keys().hasAll(['callerUid', 'callerName', 'callerAvatarColor', 'calleeUid', 'calleeName', 'calleeAvatarColor', 'callType', 'status', 'stunServer', 'sdpOffer', 'sdpAnswer', 'participantUids', 'createdAt', 'updatedAt']) &&

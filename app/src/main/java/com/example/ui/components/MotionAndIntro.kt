@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -364,10 +365,18 @@ fun FloatingPopupToast(
             ) + scaleIn(initialScale = 0.85f) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { -it }) + scaleOut(targetScale = 0.9f) + fadeOut()
         ) {
+            val text = message.orEmpty()
+            val isError = text.contains("PERMISSION_DENIED", ignoreCase = true) ||
+                text.contains("failed", ignoreCase = true) ||
+                text.contains("error", ignoreCase = true) ||
+                text.contains("could not", ignoreCase = true) ||
+                text.contains("couldn't", ignoreCase = true)
+            val accent = if (isError) Color(0xFFEF4444) else Color(0xFF38BDF8)
+            val bg = if (isError) Color(0xFF2D0D14).copy(alpha = 0.96f) else Color(0xFF0E1B36).copy(alpha = 0.95f)
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = Color(0xFF0E1B36).copy(alpha = 0.95f),
-                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.55f)),
+                color = bg,
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
                 shadowElevation = 12.dp,
                 modifier = Modifier.clickable { onDismiss() }
             ) {
@@ -376,14 +385,14 @@ fun FloatingPopupToast(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
+                        imageVector = if (isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
                         contentDescription = null,
-                        tint = Color(0xFF38BDF8),
+                        tint = accent,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = message.orEmpty(),
+                        text = text,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = Color.White,
                         maxLines = 2

@@ -370,3 +370,32 @@ test("Owner subcollections (blocks, calls, notifications, favorite_stickers) and
   );
   await assertFails(bobDb.collection("reports").doc("rep_1").get());
 });
+
+test("Existence checks on non-existent DMs, friend requests, and call signals succeed without leaking data", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const ts = pastDate();
+
+  // Before creation, checking existence returns non-existing snapshot (no PERMISSION_DENIED)
+  await assertSucceeds(aliceDb.collection("conversations").doc("dm_alice_bob_new").get());
+  await assertSucceeds(aliceDb.collection("friend_requests").doc("fr_alice_bob_new").get());
+  await assertSucceeds(aliceDb.collection("call_signals").doc("sig_alice_bob_new").get());
+
+  // After creation, non-participant Charlie is still blocked
+  await assertSucceeds(
+    aliceDb.collection("friend_requests").doc("fr_alice_bob_new").set({
+      fromUid: ALICE_UID,
+      fromName: "Alice Khan",
+      fromUsername: "alice_k",
+      fromAvatarColor: "#3B82F6",
+      toUid: BOB_UID,
+      toName: "Bob Sato",
+      toUsername: "bob_s",
+      status: "pending",
+      participantUids: [ALICE_UID, BOB_UID],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(charlieDb.collection("friend_requests").doc("fr_alice_bob_new").get());
+});
